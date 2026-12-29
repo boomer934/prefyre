@@ -1,0 +1,13 @@
+{
+  "identifier": "default",
+  "description": "Eventi e apertura nel browser dei soli indirizzi http e https",
+  "windows": ["main"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [{ "url": "http://*" }, { "url": "https://*" }]
+    }
+  ]
+}

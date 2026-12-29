@@ -1,0 +1,23 @@
+{
+  "version": 2,
+  "models": [
+    {
+      "model": "models/Aurora-32B-NVFP4.basalt",
+      "alias": "aurora-32b",
+      "kv": "int8",
+      "vision": "dynamic",
+      "max-context": 121172,
+      "max-running": 1,
+      "ple-io": "direct",
+      "ram-reserve-mib": 512,
+      "checkpoint-pool-mib": 256,
+      "prompt-cache": 1,
+      "stall-seconds": 600,
+      "adapt-every": 64,
+      "adapt-swaps": 256,
+      "adapt-decay": 0.7,
+      "spec": 8
+    }
+  ],
+  "server": { "port": 8080, "totals-file": "none" }
+}

@@ -1,0 +1,17 @@
+{
+  "model": "lanterna-2",
+  "served_model_name": "lanterna-2",
+  "host": "127.0.0.1",
+  "port": 8000,
+  "ctx": 131072,
+  "kv": "fkv5",
+  "effort": "high",
+  "max_new": 16384,
+  "temperature": 0.6,
+  "top_p": 0.95,
+  "parallel": 1,
+  "speculative": true,
+  "backend": "cuda",
+  "moe_host_ctx": 131072,
+  "gpu_force": false
+}

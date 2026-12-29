@@ -1,0 +1,6 @@
+[lanterna-2] NVIDIA GeForce RTX 5060: the experts of 11 of 24 layers stay in system memory to fit GPU memory (same output, slower decode).
+[lanterna-2] NVIDIA GeForce RTX 5060: context set to 64,512 tokens to fit GPU memory (asked 131,072).
+[fermion] Lanterna-2 ready · Fermion-KV v5 (GPU) · 63K ctx · draft head (chain)
+[fermion] Studio UI  : http://127.0.0.1:8000/
+[fermion] OpenAI API : http://127.0.0.1:8000/v1
+[fermion] POST /v1/chat/completions 200 · 8,045 in · 200 out · 48.0 tok/s · 8.49s

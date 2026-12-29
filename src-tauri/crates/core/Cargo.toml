@@ -1,0 +1,37 @@
+[package]
+name = "plancia-core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+nvml-wrapper = "0.11"
+sha2 = "0.10"
+sysinfo = { version = "0.36", default-features = false, features = ["system", "disk"] }
+ureq = { version = "3", default-features = false }
+yaml-rust2 = "0.13.2"
+
+[target.'cfg(windows)'.dependencies.winreg]
+version = "0.56"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_System_Console",
+  "Win32_System_JobObjects",
+  "Win32_System_Pipes",
+  "Win32_System_Threading",
+  "Win32_System_SystemInformation",
+  "Win32_NetworkManagement_IpHelper",
+  "Win32_Networking_WinSock",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+jsonschema = { version = "0.33", default-features = false }
+tempfile = "3"

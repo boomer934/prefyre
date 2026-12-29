@@ -1,0 +1,29 @@
+{
+  "version": 2,
+  "models": [
+    {
+      "model": "models/Aurora-32B-NVFP4.basalt",
+      "alias": "aurora-32b",
+      "kv": "nvfp4",
+      "max-context": 131072,
+      "expert-cache": "auto",
+      "prefill": 16384,
+      "vram-reserve-mib": 512,
+      "drafter": "mtp",
+      "spec": 8,
+      "mtp-max-t": 8,
+      "suffix-draft": 3,
+      "adapt-every": 1,
+      "adapt-swaps": 96,
+      "adapt-decay": 0.85,
+      "vision": "cpu",
+      "max-running": 1,
+      "ple-io": "direct",
+      "ram-reserve-mib": 512,
+      "checkpoint-pool-mib": 256,
+      "prompt-cache": 1,
+      "stall-seconds": 600
+    }
+  ],
+  "server": { "port": 8080, "totals-file": "none" }
+}

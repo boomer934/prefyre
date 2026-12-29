@@ -1,0 +1,13 @@
+[package]
+name = "fake-engine"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+serde_json = "1"
+plancia-core.workspace = true
+tempfile = "3"

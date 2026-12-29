@@ -1,0 +1,23 @@
+{
+  "version": 2,
+  "models": [
+    {
+      "model": "../models/Aurora-32B-STQ-2.500bpw-8GB.basalt",
+      "alias": "aurora-32b-stq-8gb",
+      "gpu": "0",
+      "kv": "nvfp4",
+      "max-context": 131072,
+      "drafter": "mtp",
+      "ple-io": "direct",
+      "vision": "dynamic",
+      "max-running": 1,
+      "stall-seconds": 600,
+      "fit-max-tokens": true
+    }
+  ],
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8080,
+    "totals-file": "none"
+  }
+}

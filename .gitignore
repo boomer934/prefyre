@@ -1,0 +1,23 @@
+# dipendenze e prodotti di build
+node_modules/
+dist/
+target/
+src-tauri/target/
+gen/
+*.exe
+*.msi
+
+# prove
+test-results/
+playwright-report/
+artifacts*/
+
+# locali
+.env*
+*.log
+parole-private*.txt
+.superpowers/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

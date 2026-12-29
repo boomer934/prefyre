@@ -1,0 +1,29 @@
+{
+  "version": 2,
+  "models": [
+    {
+      "model": "../models/Granito-Nano-95B-MXFP4.basalt",
+      "alias": "granito-nano-95b",
+      "gpu": "0",
+      "kv": "fp8",
+      "max-context": 131072,
+      "vision": "off",
+      "spec": 0,
+      "vram-reserve-mib": 256,
+      "ram-reserve-mib": 1024,
+      "reasoning-effort": "high",
+      "temperature": 1.0,
+      "top-p": 1.0,
+      "top-k": 0,
+      "min-p": 0.005,
+      "max-running": 1,
+      "stall-seconds": 600,
+      "fit-max-tokens": true
+    }
+  ],
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8080,
+    "totals-file": "none"
+  }
+}

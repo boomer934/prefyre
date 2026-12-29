@@ -1,0 +1,115 @@
+@import '@fontsource-variable/mona-sans/wght.css';
+@import '@fontsource/jetbrains-mono/400.css';
+@import '@fontsource/jetbrains-mono/500.css';
+@import '@fontsource/jetbrains-mono/600.css';
+
+:root {
+  --grad-from: #272018;
+  --grad-to: #0F0D0B;
+  --grad-raw-from: #272018;
+  --grad-raw-to: #0F0D0B;
+  --grad-angle: 135deg;
+
+  --bg-app: linear-gradient(135deg, #272018 0%, #0F0D0B 100%);
+  --bg-rail: rgba(14, 12, 10, 0.86);
+  --bg-library: rgba(15, 13, 11, 0.84);
+  --bg-surface: rgba(29, 25, 21, 0.88);
+  --bg-surface-2: rgba(39, 34, 29, 0.94);
+  --bg-chamber: #0D0B09;
+  --bg-hover: rgba(244, 240, 232, 0.06);
+  --bg-selected: rgba(240, 179, 66, 0.16);
+
+  --border-hairline: rgba(244, 240, 232, 0.12);
+  --border-strong: rgba(244, 240, 232, 0.24);
+
+  --ink-primary: #F4F0E8;
+  --ink-secondary: #C9C2B6;
+  --ink-muted: #A59E92;
+
+  --accent-decode: #F0B342;
+  --accent-decode-ink: #11100F;
+  --accent-decode-soft: rgba(240, 179, 66, 0.16);
+  --accent-prefill: #49C7B0;
+  --accent-prefill-ink: #11100F;
+  --accent-prefill-soft: rgba(73, 199, 176, 0.16);
+
+  --accent-ok: #6DD486;
+  --accent-warn: #EE9E3C;
+  --accent-warn-ink: #FFD599;
+  --accent-warn-soft: #3D2810;
+  --accent-err: #F06452;
+  --accent-err-ink: #FFB5AC;
+  --accent-err-soft: #431814;
+
+  --font-ui: 'Mona Sans Variable', 'Mona Sans', 'Segoe UI', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
+
+  --radius-sm: 4px;
+  --radius-md: 7px;
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast: 120ms;
+  --dur-base: 180ms;
+  --dur-theme: 260ms;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+::selection {
+  background: var(--accent-decode);
+  color: var(--accent-decode-ink);
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-app);
+  color: var(--ink-primary);
+  font-family: var(--font-ui);
+  font-size: 14px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 4px;
+}
+
+button,
+input,
+select {
+  font-family: inherit;
+  color: inherit;
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--accent-decode);
+  outline-offset: 2px;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}

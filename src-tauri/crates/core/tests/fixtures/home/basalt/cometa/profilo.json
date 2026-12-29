@@ -1,0 +1,25 @@
+{
+  "version": 2,
+  "models": [
+    {
+      "model": "../models/Cometa-1.5-30B-NVFP4.basalt",
+      "alias": "cometa-1.5-30b",
+      "gpu": "0",
+      "kv": "nvfp4",
+      "max-context": 131072,
+      "vision": "dynamic",
+      "reasoning-effort": "medium",
+      "temperature": 1.0,
+      "top-p": 0.95,
+      "top-k": 64,
+      "max-running": 1,
+      "stall-seconds": 600,
+      "fit-max-tokens": true
+    }
+  ],
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8080,
+    "totals-file": "none"
+  }
+}
