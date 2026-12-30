@@ -555,7 +555,7 @@ export const s29 = {
 } satisfies Events['chat://delta'];
 
 export const s30 = {
-  "closeToTray": true,
+  "closeToTray": false,
   "startWithWindows": false,
   "motion": "system",
   "tempAlertC": 83.0,
@@ -966,7 +966,7 @@ export const s49 = {
 } satisfies Events['chat://delta'];
 
 export const s50 = {
-  "closeToTray": true,
+  "closeToTray": false,
   "startWithWindows": false,
   "motion": "system",
   "tempAlertC": 83.0,

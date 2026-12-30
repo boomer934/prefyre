@@ -4,6 +4,18 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::time::{Duration, Instant};
 
+extern "system" {
+    fn FreeConsole() -> i32;
+}
+
+/** Senza console propria: un figlio non deve aprire finestre. */
+fn hidden(exe: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    let mut command = std::process::Command::new(exe);
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    command
+}
+
 // il finto motore lascia apposta figli non attesi: servono alle prove
 #[allow(clippy::zombie_processes)]
 fn main() {
@@ -14,6 +26,14 @@ fn main() {
         std::fs::write("avviato", "").expect("segnale");
         std::thread::sleep(Duration::from_secs(20));
         return;
+    }
+    // copiato come browser finto: come quelli veri non resta legato alla console
+    if std::env::current_exe().is_ok_and(|e| {
+        e.file_name()
+            .is_some_and(|n| n == "browser.exe" || n == "word.exe")
+    }) {
+        // SAFETY: nessun puntatore.
+        unsafe { FreeConsole() };
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let value = |name: &str| {
@@ -48,11 +68,19 @@ fn main() {
     }
     if args.iter().any(|a| a == "--child") {
         let exe = std::env::current_exe().expect("exe");
-        let mut child = std::process::Command::new(exe)
+        let mut child = hidden(exe)
             .args(["--mode", "hang"])
             .spawn()
             .expect("figlio");
         println!("fake-engine: figlio {}", child.id());
+        std::thread::spawn(move || child.wait());
+    }
+    // un altro programma aperto da questo (come un documento scaricato)
+    if let Some(exe) = value("--run") {
+        let mut child = hidden(exe)
+            .args(["--mode", "hang"])
+            .spawn()
+            .expect("programma");
         std::thread::spawn(move || child.wait());
     }
     if let Some(port) = value("--child-port") {

@@ -11,6 +11,7 @@ use crate::types::*;
 use crate::{gpu, win};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -23,6 +24,8 @@ pub struct Core {
     map: Mutex<Option<(u32, Instant, Option<ExpertMap>)>>,
     pub terminals: Terminals,
     chats: Mutex<HashMap<String, Chat>>,
+    pub(crate) missing_folder: Mutex<Option<String>>,
+    pub(crate) closing: AtomicBool,
 }
 
 /// Il motore da osservare.
@@ -66,13 +69,17 @@ fn get_json(port: u16, path: &str) -> Option<serde_json::Value> {
 impl Core {
     pub fn new(dirs: Dirs, ctrl_helper: Option<PathBuf>, listener: Listener) -> Core {
         crate::harness::clean_sessions(&dirs.data.join("sessions"));
+        let mut terminals = Terminals::default();
+        terminals.log = Some(dirs.data.join(format!("{}.log", crate::brand::CLI)));
         Core {
             catalog: Catalog::new(dirs.clone()),
             runner: Runner::new(dirs, options(ctrl_helper), listener),
             attached: Mutex::new(None),
             map: Mutex::new(None),
-            terminals: Terminals::default(),
+            terminals,
             chats: Mutex::default(),
+            missing_folder: Mutex::default(),
+            closing: AtomicBool::new(false),
         }
     }
 
@@ -437,8 +444,47 @@ impl Core {
         crate::appsettings::load(&self.catalog.dirs.data)
     }
 
+    /** Le impostazioni per l'interfaccia: senza le cartelle recenti sparite. */
+    pub fn shown_settings(&self) -> AppSettings {
+        let mut settings = self.get_settings();
+        settings.recent_folders = crate::appsettings::reachable(settings.recent_folders);
+        settings
+    }
+
+    /** Le cartelle recenti le scrive solo il core: la pagina ne vede una parte. */
     pub fn save_settings(&self, settings: &AppSettings) -> Result<AppSettings> {
-        crate::appsettings::save(&self.catalog.dirs.data, settings)
+        let mut settings = settings.clone();
+        settings.recent_folders = self.get_settings().recent_folders;
+        crate::appsettings::save(&self.catalog.dirs.data, &settings)
+    }
+
+    /** La cartella che ha fatto fallire l'ultimo avvio di un harness, una volta sola. */
+    pub fn take_missing_folder(&self) -> Option<String> {
+        self.missing_folder
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+    }
+
+    /**
+     * La chiusura dell'app: risposte in corso, terminali con tutto il loro
+     * albero e motore acceso da Prefyre. Un motore esterno resta com'è.
+     */
+    pub fn close_everything(&self) {
+        if self.closing.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        for id in self.chats().keys().cloned().collect::<Vec<_>>() {
+            self.chat_cancel(&id);
+        }
+        self.terminals.shut();
+        self.runner.close();
+    }
+
+    /** Sta arrivando una risposta (chat o prova) che uscendo andrebbe persa? */
+    pub fn answering(&self) -> bool {
+        let bench = self.catalog.dirs.data.join("bench.run");
+        !self.chats().is_empty() || (bench.exists() && crate::store::try_lock(&bench).is_none())
     }
 
     /** Smette di osservare il motore esterno: non lo chiude mai. */

@@ -175,8 +175,15 @@ fn version(dirs: &Dirs, id: HarnessId, exe: &Path) -> Option<String> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    crate::win::no_window(&mut command);
-    let mut child = command.spawn().ok()?;
+    // in un Job: nulla resta se l'app si chiude mentre si chiede la versione
+    let job = crate::win::Job::new(0).ok()?;
+    let mut child = job
+        .spawn(&mut command)
+        .or_else(|_| {
+            crate::win::no_window(&mut command);
+            command.spawn()
+        })
+        .ok()?;
     let mut out = child.stdout.take()?;
     let reader = std::thread::spawn(move || {
         let mut text = String::new();
@@ -348,6 +355,17 @@ fn need_openai(model: &SessionModel) -> Result<()> {
     }
 }
 
+/** La pagina riconosce questo errore dall'inizio del messaggio e fa scegliere un'altra cartella. */
+fn check_folder(cwd: &Path) -> Result<()> {
+    if cwd.is_absolute() && cwd.is_dir() {
+        return Ok(());
+    }
+    Err(AppError::new(
+        "not-found",
+        format!("La cartella non esiste: {}", cwd.display()),
+    ))
+}
+
 /**
  * Come aprire l'harness. `model` è `None` solo per Antigravity, che usa i
  * suoi. I file temporanei vanno in `temp`.
@@ -360,12 +378,7 @@ pub fn session(
     full_access: bool,
     temp: &Path,
 ) -> Result<Launch> {
-    if !cwd.is_absolute() || !cwd.is_dir() {
-        return Err(AppError::new(
-            "not-found",
-            format!("La cartella non esiste: {}", cwd.display()),
-        ));
-    }
+    check_folder(cwd)?;
     let mut launch = Launch {
         exe,
         cwd: cwd.to_path_buf(),
@@ -560,6 +573,13 @@ impl Core {
                 format!("{} non è installato. Vedi: {CLI} harness list", name(id)),
             )
         })?;
+        // prima del modello: la cartella è ciò che l'utente può correggere subito
+        check_folder(Path::new(cwd)).inspect_err(|_| {
+            *self
+                .missing_folder
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = Some(cwd.into());
+        })?;
         let model = if id == HarnessId::Antigravity {
             None
         } else {
@@ -584,7 +604,7 @@ impl Core {
             .retain(|f| !f.eq_ignore_ascii_case(cwd));
         settings.recent_folders.insert(0, cwd.into());
         settings.recent_folders.truncate(10);
-        let _ = self.save_settings(&settings);
+        let _ = crate::appsettings::save(&self.catalog.dirs.data, &settings);
     }
 
     pub fn open_harness(
@@ -595,7 +615,12 @@ impl Core {
         size: (u16, u16),
         listener: TerminalListener,
     ) -> Result<TerminalSession> {
-        let (launch, model) = self.harness_launch(id, cwd, full_access)?;
+        let (mut launch, model) = self.harness_launch(id, cwd, full_access)?;
+        // aperto da qui il browser nasce fuori dal Job del terminale
+        if id == HarnessId::DeepseekHarness {
+            launch.args.push("--no-open".into());
+            launch.login_prefix = Some("dsh web: ");
+        }
         self.terminals
             .open(launch, id, model, size.0, size.1, listener)
     }

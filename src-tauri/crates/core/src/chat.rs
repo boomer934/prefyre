@@ -177,9 +177,16 @@ impl Core {
             socket: socket.try_clone().map_err(failed)?,
             cancelled: cancelled.clone(),
         };
-        if let Some(old) = self.chats().insert(chat_id.into(), chat) {
+        let mut chats = self.chats();
+        // controllato con il blocco: nessuna risposta parte dopo la chiusura
+        if self.closing.load(Ordering::SeqCst) {
+            chat.cancel();
+            return Err(AppError::new("busy", "L'applicazione si sta chiudendo"));
+        }
+        if let Some(old) = chats.insert(chat_id.into(), chat) {
             old.cancel();
         }
+        drop(chats);
         let (core, chat_id) = (self.clone(), chat_id.to_string());
         std::thread::spawn(move || {
             let delta = |text: &str, reasoning, done, error| ChatDelta {

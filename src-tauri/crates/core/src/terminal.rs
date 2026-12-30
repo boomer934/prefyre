@@ -5,7 +5,7 @@ use crate::types::*;
 use crate::win::{self, Pty};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -34,6 +34,8 @@ pub struct Launch {
     pub env_remove: Vec<&'static str>,
     /** file di sessione da cancellare alla fine */
     pub temp_files: Vec<PathBuf>,
+    /** testo che precede il link di accesso da aprire nel browser */
+    pub login_prefix: Option<&'static str>,
 }
 
 impl Launch {
@@ -70,12 +72,47 @@ struct Terminal {
     pty: Arc<Pty>,
     input: Arc<Mutex<std::fs::File>>,
     alive: Arc<AtomicBool>,
+    temp_files: Vec<PathBuf>,
+}
+
+/** Chi non si è lasciato chiudere si dichiara nel registro di Prefyre. */
+fn report(log: Option<&Path>, left: Vec<u32>) {
+    let Some(log) = log.filter(|_| !left.is_empty()) else {
+        return;
+    };
+    let line = format!(
+        "{} processi di un terminale non chiusi: {left:?}\n",
+        crate::store::now()
+    );
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log);
+    if let Ok(mut file) = file {
+        let _ = file.write_all(line.as_bytes());
+    }
+}
+
+/** Chiude l'albero e cancella i file di sessione prima di tornare. */
+fn end(terminals: Vec<Terminal>, spare: Option<PathBuf>, log: Option<&Path>) {
+    for terminal in &terminals {
+        report(log, terminal.pty.kill(spare.as_deref()));
+        for file in &terminal.temp_files {
+            let _ = std::fs::remove_file(file);
+        }
+    }
 }
 
 #[derive(Default)]
 pub struct Terminals {
     next: AtomicU32,
     open: Mutex<BTreeMap<String, Terminal>>,
+    /** l'app si sta chiudendo: non se ne aprono altri */
+    closed: AtomicBool,
+    /** al posto del browser predefinito di Windows, per le prove */
+    pub browser: Option<PathBuf>,
+    /** registro di ciò che non si è riusciti a chiudere */
+    pub log: Option<PathBuf>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -119,6 +156,10 @@ fn batch(chunks: Receiver<Vec<u8>>, send: &mut dyn FnMut(Vec<u8>)) {
 }
 
 impl Terminals {
+    fn spare(&self) -> Option<PathBuf> {
+        self.browser.clone().or_else(crate::browser::default_exe)
+    }
+
     pub fn open(
         &self,
         launch: Launch,
@@ -148,6 +189,7 @@ impl Terminals {
             alive: true,
         };
         let alive = Arc::new(AtomicBool::new(true));
+        let temp_files = launch.temp_files.clone();
 
         // canale limitato (64 × 32 KB): pieno, si smette di leggere e ConPTY
         // rallenta il programma; la memoria resta sotto i 3 MB, senza perdere byte
@@ -162,8 +204,12 @@ impl Terminals {
         });
         let emitter = {
             let (listener, id) = (listener.clone(), id.clone());
+            let mut login = launch.login_prefix.map(crate::browser::LoginLink::new);
             std::thread::spawn(move || {
                 batch(receiver, &mut |bytes| {
+                    if let Some(url) = login.as_mut().and_then(|l| l.feed(&bytes)) {
+                        crate::browser::open(&url);
+                    }
                     listener(TerminalEvent::Data {
                         id: id.clone(),
                         bytes,
@@ -173,10 +219,11 @@ impl Terminals {
         };
         {
             let (pty, alive, id) = (pty.clone(), alive.clone(), id.clone());
+            let (spare, log) = (self.spare(), self.log.clone());
             std::thread::spawn(move || {
                 let exit_code = pty.wait();
                 // chiude gli eventuali figli rimasti e fa finire la lettura
-                pty.kill();
+                report(log.as_deref(), pty.kill(spare.as_deref()));
                 pty.close();
                 let _ = emitter.join();
                 alive.store(false, Ordering::SeqCst);
@@ -184,15 +231,21 @@ impl Terminals {
                 listener(TerminalEvent::Exit { id, exit_code });
             });
         }
-        lock(&self.open).insert(
-            id,
-            Terminal {
-                session: session.clone(),
-                pty,
-                input: Arc::new(Mutex::new(input)),
-                alive,
-            },
-        );
+        let terminal = Terminal {
+            session: session.clone(),
+            pty,
+            input: Arc::new(Mutex::new(input)),
+            alive,
+            temp_files,
+        };
+        let mut open = lock(&self.open);
+        // controllato con il blocco: nessuno entra dopo la chiusura
+        if self.closed.load(Ordering::SeqCst) {
+            drop(open);
+            end(vec![terminal], self.spare(), self.log.as_deref());
+            return Err(AppError::new("busy", "L'applicazione si sta chiudendo"));
+        }
+        open.insert(id, terminal);
         Ok(session)
     }
 
@@ -229,14 +282,23 @@ impl Terminals {
     /** Chiude l'albero di processi e dimentica il terminale. */
     pub fn close(&self, id: &str) -> Result<()> {
         let terminal = lock(&self.open).remove(id).ok_or_else(|| missing(id))?;
-        terminal.pty.kill();
+        end(vec![terminal], self.spare(), self.log.as_deref());
         Ok(())
     }
 
     pub fn close_all(&self) {
-        for terminal in std::mem::take(&mut *lock(&self.open)).into_values() {
-            terminal.pty.kill();
-        }
+        let all = std::mem::take(&mut *lock(&self.open));
+        end(
+            all.into_values().collect(),
+            self.spare(),
+            self.log.as_deref(),
+        );
+    }
+
+    /** Alla chiusura dell'app: chiude tutto e rifiuta i nuovi. */
+    pub fn shut(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        self.close_all();
     }
 }
 
@@ -363,6 +425,28 @@ mod tests {
             .iter()
             .all(|p| crate::win::process_created(*p).is_none()));
         assert!(terminals.list().is_empty());
+    }
+
+    #[test]
+    fn il_link_resta_intero_anche_se_va_a_capo() {
+        let terminals = Terminals::default();
+        let (l, events) = listener();
+        let url = format!("http://127.0.0.1:50000/?token={}", "Ab9_-".repeat(24));
+        let line = format!("echo dsh web: {url}&echo pronto");
+        terminals
+            .open(
+                cmd(&["/d", "/q", "/k", &line]),
+                HarnessId::DeepseekHarness,
+                None,
+                40,
+                10,
+                l,
+            )
+            .unwrap();
+        let mut all = Vec::new();
+        until(&events, &mut all, "pronto");
+        let mut link = crate::browser::LoginLink::new("dsh web: ");
+        assert_eq!(link.feed(&all), Some(url));
     }
 
     #[test]

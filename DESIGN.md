@@ -129,3 +129,10 @@ La libreria separa i **15 profili avviabili** nella lista principale dai **18 pr
 - **Contrasto e tastiera**: `selectedRowHex` incluso nella calibrazione WCAG AA di tutti gli 8 temi + custom (`>= 4,5:1`), focus trap + `Esc` su ogni modale, frecce su `Ctrl+K`, 0 violazioni `critical`/`serious` su `@axe-core/playwright` su tutte le schermate (sia `2560×1440` sia `1024×680`). Movimento predefinito `'system'`, `build.assetsInlineLimit: 0` per CSP Tauri.
 
 - **Nota architetturale**: l'uso di WebGL2 con `antialias: false` (antialiasing analitico SDF negli shader), framebuffer WebGL 1:1 CSS (con HUD testuale 2D a DPR `1,5x` ridisegnato solo a `2 Hz`), cadenza fluida fino a ~`105–120 fps` su pannello `180 Hz` e arresto immediato su `document.hidden` consente di rispettare **tutti** i limiti con ampio margine senza sacrificare la qualità visiva della Camera di Flusso. La RAM totale del binario Tauri 2 + WebView2 completo non è stata misurata.
+
+## Chat rapida: scorrimento
+
+La conversazione (e il riquadro del ragionamento, alto al massimo un terzo della finestra) segue la
+risposta che cresce, senza animazioni. Si ferma se si scorre in su, si clicca o si seleziona; riparte
+tornando in fondo, con «Vai in fondo» (scorrimento morbido, immediato col movimento ridotto) o con un
+nuovo messaggio. Aprire il riquadro porta in fondo; chiuderlo non cambia nulla.

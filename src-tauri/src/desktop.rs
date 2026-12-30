@@ -5,10 +5,11 @@ use plancia_core::alerts::{TempAlert, LONG_START};
 use plancia_core::brand::{CLI, ENV_HOME, NAME};
 use plancia_core::service::Core;
 use plancia_core::types::*;
+use plancia_core::win::Mark;
 use plancia_core::winsetup;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Window, WindowEvent, Wry};
@@ -37,7 +38,13 @@ pub fn sync_visibility(app: &AppHandle) {
     }
 }
 
+/** Uscita avviata: un secondo avvio non deve far ricomparire la finestra. */
+static CLOSING: AtomicBool = AtomicBool::new(false);
+
 pub fn show_window(app: &AppHandle) {
+    if CLOSING.load(Ordering::SeqCst) {
+        return;
+    }
     if let Some(window) = app.get_webview_window(MAIN) {
         let _ = window.show();
         let _ = window.unminimize();
@@ -67,7 +74,54 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
 /** Vale dalla richiesta di uscita fino all'annullamento: una alla volta. */
 static QUITTING: AtomicBool = AtomicBool::new(false);
 
-/** Chiede conferma se uscendo si chiude un motore o un terminale avviato qui. */
+/** Oltre questo tempo si esce comunque: i Job Object chiudono ciò che resta. */
+const CLOSE_LIMIT: Duration = Duration::from_secs(15);
+
+/** La conferma serve solo se uscendo si perde lavoro. */
+fn question(harnesses: usize, answering: bool) -> Option<String> {
+    let mut what = Vec::new();
+    match harnesses {
+        0 => {}
+        1 => what.push("un harness aperto".to_string()),
+        n => what.push(format!("{n} harness aperti")),
+    }
+    if answering {
+        what.push("la risposta in corso".into());
+    }
+    (!what.is_empty()).then(|| format!("Uscendo si chiude: {}. Uscire?", what.join(" e ")))
+}
+
+/** Nome tenuto da un'istanza che si sta chiudendo, finché il processo vive. */
+const CLOSING_MARK: &str = concat!(env!("CARGO_PKG_NAME"), "-in-chiusura");
+
+/**
+ * Riaperto mentre si chiude: si aspetta la fine e poi si parte. Va chiamata
+ * prima del controllo di istanza unica, che altrimenti farebbe solo uscire.
+ */
+pub fn wait_for_closing() {
+    let end = Instant::now() + CLOSE_LIMIT + Duration::from_secs(5);
+    while Mark::held(CLOSING_MARK) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/** La finestra sparisce subito, poi si chiude tutto entro `CLOSE_LIMIT`. */
+fn close_and_exit(app: &AppHandle) {
+    CLOSING.store(true, Ordering::SeqCst);
+    // mai rilasciato: lo toglie Windows quando il processo finisce
+    std::mem::forget(Mark::new(CLOSING_MARK));
+    if let Some(window) = app.get_webview_window(MAIN) {
+        let _ = window.hide();
+    }
+    std::thread::spawn(|| {
+        std::thread::sleep(CLOSE_LIMIT);
+        std::process::exit(0);
+    });
+    app.state::<Arc<Core>>().close_everything();
+    app.exit(0);
+}
+
+/** Uscita dalla X o dal menu dell'icona: chiude tutto ciò che Prefyre ha avviato. */
 pub fn request_quit(app: &AppHandle) {
     if QUITTING.swap(true, Ordering::SeqCst) {
         return;
@@ -79,31 +133,21 @@ pub fn request_quit(app: &AppHandle) {
 
 fn ask_quit(app: AppHandle) {
     let core = app.state::<Arc<Core>>();
-    let model = core.runner.active_model().is_some();
-    let terminals = core.terminals.list().iter().filter(|t| t.alive).count();
-    if !model && terminals == 0 {
-        app.exit(0);
+    let harnesses = core.terminals.list().iter().filter(|t| t.alive).count();
+    let Some(text) = question(harnesses, core.answering()) else {
+        close_and_exit(&app);
         return;
-    }
-    let mut what = Vec::new();
-    if model {
-        what.push("il modello attivo".to_string());
-    }
-    match terminals {
-        0 => {}
-        1 => what.push("un terminale aperto".into()),
-        n => what.push(format!("{n} terminali aperti")),
-    }
+    };
     show_window(&app);
     let handle = app.clone();
-    let mut dialog = app
-        .dialog()
-        .message(format!("Uscendo si chiude: {}. Uscire?", what.join(" e ")))
-        .title(NAME)
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "Esci".into(),
-            "Annulla".into(),
-        ));
+    let mut dialog =
+        app.dialog()
+            .message(text)
+            .title(NAME)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "Esci".into(),
+                "Annulla".into(),
+            ));
     if let Some(window) = app.get_webview_window(MAIN) {
         dialog = dialog.parent(&window);
     }
@@ -112,16 +156,8 @@ fn ask_quit(app: AppHandle) {
             QUITTING.store(false, Ordering::SeqCst);
             return;
         }
-        if let Some(window) = handle.get_webview_window(MAIN) {
-            let _ = window.hide();
-        }
-        // l'arresto attende la VRAM: si chiude prima di uscire, in disparte
-        std::thread::spawn(move || {
-            let core = handle.state::<Arc<Core>>();
-            core.terminals.close_all();
-            core.runner.shutdown();
-            handle.exit(0);
-        });
+        // l'arresto attende la VRAM: in disparte, mai sul thread della finestra
+        std::thread::spawn(move || close_and_exit(&handle));
     });
 }
 
@@ -279,4 +315,22 @@ pub fn autostart(enabled: bool) -> Result<()> {
         .map(|exe| format!("\"{}\" {HIDDEN_ARG}", exe.display()));
     winsetup::set_autostart(&key, NAME, command.as_deref())
         .map_err(|e| AppError::io("Avvio con Windows non modificato", e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::question;
+
+    #[test]
+    fn si_chiede_solo_se_si_perde_lavoro() {
+        assert_eq!(question(0, false), None);
+        assert_eq!(
+            question(1, false).unwrap(),
+            "Uscendo si chiude: un harness aperto. Uscire?"
+        );
+        assert_eq!(
+            question(2, true).unwrap(),
+            "Uscendo si chiude: 2 harness aperti e la risposta in corso. Uscire?"
+        );
+    }
 }

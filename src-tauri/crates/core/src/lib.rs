@@ -3,6 +3,7 @@ pub mod alerts;
 pub mod appsettings;
 pub mod bench;
 pub mod brand;
+pub mod browser;
 pub mod catalog;
 pub mod chat;
 mod discovery;

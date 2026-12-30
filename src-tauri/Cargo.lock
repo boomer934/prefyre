@@ -2961,6 +2961,7 @@ dependencies = [
  "plancia-core",
  "serde",
  "serde_json",
+ "sysinfo",
  "tempfile",
  "ureq",
 ]
