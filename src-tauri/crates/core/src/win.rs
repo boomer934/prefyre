@@ -1,5 +1,6 @@
 //! Chiamate a Windows: porte in ascolto, Job Object, processi e Ctrl+C.
 #![allow(unsafe_code)]
+use std::collections::HashSet;
 use std::ffi::c_void;
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -172,8 +173,29 @@ pub fn job_members(id: u64) -> Vec<u32> {
             return Vec::new();
         }
     }
+    pids(&list)
+}
+
+fn pids(list: &[usize]) -> Vec<u32> {
     let count = (list[0] as u64 >> 32) as usize;
     list[1..].iter().take(count).map(|p| *p as u32).collect()
+}
+
+/** Percorso dell'eseguibile di un processo vivo. */
+pub fn process_image(pid: u32) -> Option<std::path::PathBuf> {
+    let mut path = [0u16; 1024];
+    let mut length = path.len() as u32;
+    // SAFETY: handle controllato e chiuso; buffer della lunghezza dichiarata.
+    let ok = unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, path.as_mut_ptr(), &mut length);
+        CloseHandle(h);
+        ok != 0
+    };
+    ok.then(|| String::from_utf16_lossy(&path[..length as usize]).into())
 }
 
 /** Job con chiusura automatica: se Prefyre muore, Windows chiude tutto l'albero. */
@@ -229,6 +251,63 @@ impl Job {
             return Err(error);
         }
         Ok(child)
+    }
+
+    pub fn members(&self) -> Vec<u32> {
+        let mut list = [0usize; 513];
+        // SAFETY: handle valido; buffer della dimensione dichiarata.
+        let ok = unsafe {
+            QueryInformationJobObject(
+                self.0,
+                JobObjectBasicProcessIdList,
+                list.as_mut_ptr().cast(),
+                size_of_val(&list) as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            Vec::new()
+        } else {
+            pids(&list)
+        }
+    }
+
+    /** Chiudere l'handle non chiude più chi è rimasto. */
+    pub fn release(&self) {
+        // SAFETY: struttura inizializzata, della dimensione dichiarata.
+        unsafe {
+            let info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            SetInformationJobObject(
+                self.0,
+                JobObjectExtendedLimitInformation,
+                (&raw const info).cast(),
+                size_of_val(&info) as u32,
+            );
+        }
+    }
+
+    /**
+     * Chiude `pid` solo se è davvero in questo Job: l'handle tiene il processo,
+     * quindi un PID riusato non porta a chiuderne un altro.
+     */
+    pub fn end_member(&self, pid: u32) -> bool {
+        // SAFETY: l'handle è controllato, usato finché è aperto e chiuso.
+        unsafe {
+            let h = OpenProcess(
+                PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+                0,
+                pid,
+            );
+            if h.is_null() {
+                return false;
+            }
+            let mut inside = 0;
+            let ok = IsProcessInJob(h, self.0, &mut inside) != 0
+                && inside != 0
+                && TerminateProcess(h, 1) != 0;
+            CloseHandle(h);
+            ok
+        }
     }
 
     pub fn terminate(&self) {
@@ -357,6 +436,8 @@ pub struct Pty {
     process: OwnedHandle,
     job: Job,
     pid: u32,
+    /** vero dopo la chiusura dell'albero: si fa una volta sola */
+    killed: std::sync::Mutex<bool>,
 }
 
 // SAFETY: handle di processo, Job e pseudoconsole si usano da qualsiasi thread;
@@ -546,6 +627,7 @@ pub fn spawn_pty(launch: &crate::terminal::Launch, cols: u16, rows: u16) -> io::
             process: process.0,
             job,
             pid: process.1,
+            killed: Default::default(),
         },
         output: output_read.into(),
         input: input_write.into(),
@@ -568,9 +650,66 @@ impl Pty {
         }
     }
 
-    /** Chiude l'intero albero. */
-    pub fn kill(&self) {
-        self.job.terminate();
+    /**
+     * Aggiunge a `kept` ciò che si risparmia: il browser `spare` e tutto ciò che
+     * è nato da lui. Un browser pilotato da un programma (senza finestra o in
+     * automazione) non è quello dell'utente. Chi è stato risparmiato resta tale
+     * anche se poi il browser si chiude.
+     */
+    fn keep(&self, members: &[u32], spare: &std::path::Path, kept: &mut HashSet<u32>) {
+        let spare = spare.to_string_lossy().to_lowercase();
+        let browser: Vec<u32> = members
+            .iter()
+            .copied()
+            .filter(|p| {
+                process_image(*p).is_some_and(|i| i.to_string_lossy().to_lowercase() == spare)
+            })
+            .collect();
+        if browser.is_empty() && kept.is_empty() {
+            return;
+        }
+        let driven = crate::external::driven(&browser);
+        kept.extend(browser.iter().filter(|p| !driven.contains(p)));
+        crate::external::descendants(members, kept);
+    }
+
+    /**
+     * Chiude l'intero albero, lasciando aperti il browser `spare` e i suoi
+     * discendenti. Restituisce chi non si è lasciato chiudere. Chi arriva
+     * mentre un altro sta chiudendo aspetta, e non rifà nulla.
+     */
+    pub fn kill(&self, spare: Option<&std::path::Path>) -> Vec<u32> {
+        let mut killed = self.killed.lock().unwrap_or_else(|p| p.into_inner());
+        if std::mem::replace(&mut *killed, true) {
+            return Vec::new();
+        }
+        let mut kept = HashSet::new();
+        let mut doomed = || {
+            let members = self.job.members();
+            if let Some(spare) = spare {
+                self.keep(&members, spare, &mut kept);
+            }
+            let doomed: Vec<u32> = members.into_iter().filter(|p| !kept.contains(p)).collect();
+            (doomed, !kept.is_empty())
+        };
+        let (_, spared) = doomed();
+        if !spared {
+            self.job.terminate();
+        }
+        let left = insist(
+            || doomed().0,
+            |pid| {
+                if spared {
+                    self.job.end_member(pid);
+                }
+            },
+            150,
+        );
+        // con qualcuno ancora da chiudere il Job resta: lo chiuderà Windows
+        if spared && left.is_empty() {
+            self.job.release();
+        }
+        left
     }
 
     pub fn resize(&self, cols: u16, rows: u16) -> io::Result<()> {
@@ -611,6 +750,64 @@ impl Drop for Pty {
     }
 }
 
+/** Chiude finché non resta nessuno, per al più `rounds` giri; restituisce chi resta. */
+fn insist(mut left: impl FnMut() -> Vec<u32>, mut end: impl FnMut(u32), rounds: u32) -> Vec<u32> {
+    let mut doomed = left();
+    for _ in 0..rounds {
+        if doomed.is_empty() {
+            break;
+        }
+        for pid in &doomed {
+            end(*pid);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        // anche chi stava nascendo
+        doomed = left();
+    }
+    doomed
+}
+
+/** Un nome visibile agli altri processi finché questo è vivo. */
+pub struct Mark(HANDLE);
+
+// SAFETY: l'handle non si usa, si tiene soltanto.
+unsafe impl Send for Mark {}
+// SAFETY: come sopra.
+unsafe impl Sync for Mark {}
+
+impl Mark {
+    pub fn new(name: &str) -> Option<Mark> {
+        let name = wide(&format!("Local\\{name}"));
+        // SAFETY: nome terminato da zero; l'handle è posseduto da `Mark`.
+        let h = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+        (!h.is_null()).then_some(Mark(h))
+    }
+
+    /** Qualcuno tiene ancora quel nome? */
+    pub fn held(name: &str) -> bool {
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+        let name = wide(&format!("Local\\{name}"));
+        // SAFETY: nome terminato da zero; l'handle è chiuso subito.
+        unsafe {
+            let h = OpenMutexW(SYNCHRONIZE, 0, name.as_ptr());
+            if h.is_null() {
+                return false;
+            }
+            CloseHandle(h);
+            true
+        }
+    }
+}
+
+impl Drop for Mark {
+    fn drop(&mut self) {
+        // SAFETY: handle posseduto.
+        unsafe {
+            CloseHandle(self.0);
+        }
+    }
+}
+
 /** Nessuna finestra di console per i programmi lanciati dietro le quinte. */
 pub fn no_window(command: &mut Command) {
     command.creation_flags(CREATE_NO_WINDOW);
@@ -618,6 +815,40 @@ pub fn no_window(command: &mut Command) {
 
 #[cfg(test)]
 mod pty_tests {
+    #[test]
+    fn non_si_chiude_un_processo_fuori_dal_job() {
+        let job = super::Job::new(0).unwrap();
+        let mut outside = std::process::Command::new(std::env::var_os("ComSpec").unwrap())
+            .args(["/d", "/c", "ping -n 30 127.0.0.1 >nul"])
+            .spawn()
+            .unwrap();
+        assert!(!job.end_member(outside.id()));
+        assert!(outside.try_wait().unwrap().is_none());
+        outside.kill().unwrap();
+        outside.wait().unwrap();
+    }
+
+    #[test]
+    fn si_insiste_e_si_dice_chi_resta() {
+        let mut tries = 0;
+        let left = super::insist(|| vec![7], |_| tries += 1, 3);
+        assert_eq!((left, tries), (vec![7], 3));
+        let mut alive = vec![1];
+        let cell = std::cell::RefCell::new(&mut alive);
+        let left = super::insist(|| cell.borrow().clone(), |_| cell.borrow_mut().clear(), 3);
+        assert!(left.is_empty());
+    }
+
+    #[test]
+    fn il_nome_si_vede_finche_e_tenuto() {
+        let name = format!("prova-segno-{}", std::process::id());
+        assert!(!super::Mark::held(&name));
+        let mark = super::Mark::new(&name).unwrap();
+        assert!(super::Mark::held(&name));
+        drop(mark);
+        assert!(!super::Mark::held(&name));
+    }
+
     #[test]
     fn gli_argomenti_sono_quotati() {
         use super::quote_arg;

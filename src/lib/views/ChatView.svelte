@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { tick } from 'svelte';
+  import { followText, scrollFollow } from '../utils/scrollFollow';
   import { fmtTimeShort } from '../format';
   import type { AppStateStore } from '../state/appState.svelte';
 
@@ -12,6 +14,35 @@
 
   const isReady = $derived(store.runState.state === 'ready');
   const isStreaming = $derived(store.activeChatId !== null);
+
+  /** la conversazione segue la risposta finché l'utente non si ferma a leggere */
+  let following = $state(true);
+  let offBottom = $state(false);
+  let follower: ReturnType<typeof scrollFollow> | undefined;
+
+  function attach(node: HTMLElement) {
+    follower = scrollFollow(node, (state) => {
+      following = state.following;
+      offBottom = state.offBottom;
+    });
+    return follower;
+  }
+
+  // a ogni nuovo messaggio si torna in fondo; il numero cambia solo allora, non a ogni pezzo
+  const messageCount = $derived(store.chatMessages.length);
+  $effect(() => {
+    if (messageCount > 0) void tick().then(() => follower?.resume());
+  });
+
+  async function toggleReasoning(id: string, opening: boolean): Promise<void> {
+    const latest = store.chatMessages.at(-1)?.id === id;
+    // rileggendo una risposta vecchia la vista resta ferma
+    if (opening && !latest) follower?.pause();
+    store.toggleChatReasoning(id);
+    if (!opening || !latest) return;
+    await tick();
+    follower?.resume();
+  }
 
   const samplePrompts = [
     'Verifica in 2 righe che il modello risponda in italiano.',
@@ -66,7 +97,8 @@
     </div>
   </header>
 
-  <div class="chat-thread" data-testid="chat-messages">
+  <div class="thread-wrap">
+  <div class="chat-thread" data-testid="chat-messages" use:attach>
     {#if store.chatMessages.length === 0}
       <div class="chat-empty">
         <h2>Prova subito il modello attivo</h2>
@@ -112,7 +144,7 @@
                 type="button"
                 class="reasoning-toggle"
                 aria-expanded={msg.reasoningOpen}
-                onclick={() => store.toggleChatReasoning(msg.id)}
+                onclick={() => void toggleReasoning(msg.id, !msg.reasoningOpen)}
               >
                 <span>
                   Ragionamento {msg.streaming && !msg.content ? '(in corso...)' : ''}
@@ -120,7 +152,7 @@
                 <span class="mono">{msg.reasoningOpen ? 'Comprimi' : 'Espandi'}</span>
               </button>
               {#if msg.reasoningOpen}
-                <pre class="reasoning-text mono">{msg.reasoning}</pre>
+                <pre class="reasoning-text mono" use:followText={msg.reasoning}></pre>
               {/if}
             </div>
           {/if}
@@ -130,13 +162,17 @@
               <strong>Errore:</strong> {msg.error}
             </div>
           {:else}
-            <div class="msg-content">
-              {msg.content || (msg.streaming ? 'Generazione in corso...' : '')}
-            </div>
+            <div class="msg-content" use:followText={msg.content || (msg.streaming ? 'Generazione in corso...' : '')}></div>
           {/if}
         </article>
       {/each}
     {/if}
+  </div>
+  {#if !following && (isStreaming || offBottom)}
+    <button type="button" class="jump-btn" onclick={() => follower?.resume(!store.reducedMotion)}>
+      Vai in fondo
+    </button>
+  {/if}
   </div>
 
   <form class="chat-composer" onsubmit={handleSubmit}>
@@ -212,10 +248,33 @@
     gap: 8px;
   }
 
-  .chat-thread {
+  .thread-wrap {
+    position: relative;
     flex: 1 1 auto;
     min-height: 220px;
+    display: flex;
+    flex-direction: column;
+  }
+  .jump-btn {
+    position: absolute;
+    bottom: 10px;
+    left: 50%;
+    transform: translateX(-50%);
+    padding: 6px 14px;
+    border-radius: 999px;
+    border: 1px solid var(--accent-decode);
+    background: var(--bg-surface-2);
+    color: var(--ink-primary);
+    font-size: 12.5px;
+    font-weight: 650;
+    cursor: pointer;
+  }
+
+  .chat-thread {
+    flex: 1 1 0;
+    min-height: 0;
     overflow-y: auto;
+    overflow-anchor: none;
     border: 1px solid var(--border-hairline);
     border-radius: var(--radius-md);
     background: var(--bg-surface);
@@ -316,6 +375,9 @@
   }
   .reasoning-text {
     margin: 0;
+    max-height: min(32vh, 280px);
+    overflow-y: auto;
+    overflow-anchor: none;
     padding: 8px 10px;
     font-size: 11.5px;
     line-height: 1.5;

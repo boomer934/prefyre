@@ -517,7 +517,7 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         AppSettings {
-            close_to_tray: true,
+            close_to_tray: false,
             start_with_windows: false,
             motion: Motion::System,
             temp_alert_c: 83.0,

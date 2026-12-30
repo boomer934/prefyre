@@ -1,6 +1,6 @@
 //! Motori in esecuzione non avviati da Prefyre: si mostrano, non si chiudono da soli.
 use crate::types::EngineKind;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 pub struct Process {
@@ -113,6 +113,69 @@ pub fn kill_tree(pid: u32) -> std::io::Result<()> {
         let _ = crate::win::terminate(*child);
     }
     crate::win::terminate(pid)
+}
+
+/** Fra i processi di un browser, quelli pilotati da un programma, con i loro figli. */
+pub fn driven(pids: &[u32]) -> Vec<u32> {
+    let system = system();
+    let automated = |pid: Pid| {
+        system.process(pid).is_some_and(|p| {
+            p.cmd().iter().any(|a| {
+                let a = a.to_string_lossy();
+                a.starts_with("--headless")
+                    || a.starts_with("--remote-debugging-")
+                    || a == "--enable-automation"
+                    || a == "-headless"
+                    || a == "-marionette"
+            })
+        })
+    };
+    pids.iter()
+        .copied()
+        .filter(|&pid| {
+            let mut at = Pid::from_u32(pid);
+            // si risale fra gli antenati dello stesso browser
+            for _ in 0..8 {
+                if automated(at) {
+                    return true;
+                }
+                match system.process(at).and_then(|p| p.parent()) {
+                    Some(parent) if pids.contains(&parent.as_u32()) => at = parent,
+                    _ => break,
+                }
+            }
+            false
+        })
+        .collect()
+}
+
+/** Allarga `kept` a chi, fra `pids`, discende da uno di loro. */
+pub fn descendants(pids: &[u32], kept: &mut HashSet<u32>) {
+    let system = system();
+    // più giri: l'elenco non è in ordine di nascita
+    loop {
+        let born: Vec<u32> = pids
+            .iter()
+            .copied()
+            .filter(|p| !kept.contains(p))
+            .filter(|p| {
+                let Some(child) = system.process(Pid::from_u32(*p)) else {
+                    return false;
+                };
+                child.parent().is_some_and(|parent| {
+                    kept.contains(&parent.as_u32())
+                        // il PID del genitore può essere stato riusato
+                        && system
+                            .process(parent)
+                            .is_none_or(|p| p.start_time() <= child.start_time())
+                })
+            })
+            .collect();
+        if born.is_empty() {
+            break;
+        }
+        kept.extend(born);
+    }
 }
 
 /** È ancora lo stesso processo, e non un altro con lo stesso PID? */

@@ -85,7 +85,9 @@ Fonti: <https://hermes-agent.nousresearch.com/docs/reference/environment-variabl
 - Si usa il programma dell'app con `ELECTRON_RUN_AS_NODE=1`, profilo `web`, `--port 0` e
   `--patch <file temporaneo>` che aggiunge il provider in `llm-pi-ai` e lo rende predefinito. La
   chiave passa in `PREFYRE_API_KEY`.
-- Il terminale tiene acceso il server; l'interfaccia si apre nel browser.
+- Il terminale tiene acceso il server; l'interfaccia si apre nel browser. Nell'app l'harness parte con
+  `--no-open` (verificato in `dsh --profile web --help`, versione 0.4.0-rc.1): Prefyre legge il link
+  `dsh web: http://127.0.0.1:…` dal terminale e lo apre lui, senza registrarlo.
 - Non ha un'opzione di avvio per l'accesso completo: chiederlo dà errore.
 - La prova con strumenti è stata fatta col profilo `headless` e la stessa patch; del profilo `web` è
   provato l'avvio.
@@ -120,3 +122,11 @@ versione precedente al ripristino e il file originale. L'anteprima non mostra i 
 che non cambiano né quelli che hanno l'aria di un segreto. In Hermes le voci su più righe, annidate
 o con la chiave fra virgolette si rifiutano senza scrivere. I file di sessione rimasti dopo una
 chiusura brusca si tolgono al successivo avvio di Prefyre.
+
+## Cartella di lavoro
+
+Le cartelle recenti che non esistono più non si propongono né si preselezionano: restano in
+`settings.json` (tornano se il disco torna). Il controllo ha un tempo massimo di 0,7 s; una cartella
+su un disco che non risponde resta proposta dopo quelle verificate. Se la cartella scelta non esiste
+al momento di aprire il terminale, si apre la scelta della cartella e l'harness parte con quella
+nuova; annullando non succede nulla.

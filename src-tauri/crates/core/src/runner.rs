@@ -144,7 +144,13 @@ struct Shared {
     listener: Listener,
     state: Mutex<RunState>,
     engine: Mutex<Option<Engine>>,
+    /** l'app si sta chiudendo: attese brevi e nessun nuovo avvio */
+    closing: AtomicBool,
 }
+
+/** Alla chiusura dell'app, quanto si aspetta un motore prima di forzarlo. */
+const CLOSE_GRACE: Duration = Duration::from_secs(4);
+const CLOSE_VRAM: Duration = Duration::from_secs(2);
 
 pub struct Runner {
     shared: Arc<Shared>,
@@ -381,6 +387,7 @@ impl Runner {
                 listener,
                 state: Mutex::new(RunState::Idle),
                 engine: Mutex::new(None),
+                closing: AtomicBool::new(false),
             }),
             active: Mutex::new(None),
             born: now_ms(),
@@ -425,6 +432,26 @@ impl Runner {
     /** Alla chiusura: ferma solo il motore avviato da questo processo. */
     pub fn shutdown(&self) {
         self.stop_own(&mut lock(&self.active));
+    }
+
+    /**
+     * Alla chiusura dell'app: ferma il motore acceso da Prefyre, anche se
+     * l'ha avviato la riga di comando, con attese brevi.
+     */
+    pub fn close(&self) {
+        self.shared.closing.store(true, Ordering::SeqCst);
+        let mut active = lock(&self.active);
+        self.stop_own(&mut active);
+        if self.shared.other().is_none() {
+            return;
+        }
+        // se qui si scade, chi possiede il motore finisce di fermarlo da sé
+        if write_atomic(&self.shared.stop_file(), b"stop").is_ok() {
+            let end = Instant::now() + CLOSE_GRACE + CLOSE_VRAM;
+            while try_lock(&self.shared.lock_file()).is_none() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
     }
 
     /** Ferma ciò che Prefyre ha avviato, qui o in un altro processo. */
@@ -513,6 +540,9 @@ impl Runner {
         crate::manifest::validate(manifest)?;
         let shared = &self.shared;
         let mut active = lock(&self.active);
+        if shared.closing.load(Ordering::SeqCst) {
+            return Err(AppError::new("busy", "L'applicazione si sta chiudendo"));
+        }
         // tenuto fino a quando lo stato «in avvio» è pubblicato
         let _gate = shared.gate()?;
         let current = self.state();
@@ -803,19 +833,29 @@ impl Watch {
         });
     }
 
+    fn limit(&self, normal: Duration, closing: Duration) -> Duration {
+        if self.shared.closing.load(Ordering::SeqCst) {
+            normal.min(closing)
+        } else {
+            normal
+        }
+    }
+
     /** Ctrl+C, attesa, poi chiusura forzata dell'albero; infine VRAM libera. */
     fn shutdown(&mut self) {
         let options = self.shared.options.clone();
         if let Some(helper) = &options.ctrl_helper {
             let asked = win::send_ctrl_c(helper, self.child.id());
-            let end = Instant::now() + options.stop_grace;
-            while asked && self.job.active() > 0 && Instant::now() < end {
+            let since = Instant::now();
+            // la chiusura può arrivare mentre si sta già aspettando
+            let grace = || self.limit(options.stop_grace, CLOSE_GRACE);
+            while asked && self.job.active() > 0 && since.elapsed() < grace() {
                 std::thread::sleep(Duration::from_millis(100));
             }
         }
         self.job.terminate();
         let _ = self.child.wait();
-        let end = Instant::now() + options.vram_wait;
+        let end = Instant::now() + self.limit(options.vram_wait, CLOSE_VRAM);
         while self.job.active() > 0 && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(50));
         }

@@ -221,7 +221,7 @@ export function createAppState(injectedApi?: PrefyreApi) {
 
   // Fix: movimento predefinito 'system' (non 'full')
   let settings = $state<AppSettings>({
-    closeToTray: true,
+    closeToTray: false,
     startWithWindows: false,
     motion: 'system',
     tempAlertC: 83,
@@ -1199,6 +1199,14 @@ export function createAppState(injectedApi?: PrefyreApi) {
     }
   }
 
+  async function refreshSettings(): Promise<void> {
+    await loadSection('settings', () => api.invoke('get_settings'), (s) => {
+      settingsLoaded = true;
+      resolveError('settings-load');
+      settings = s;
+    });
+  }
+
   // Blocker 5: MAI hardcodare C:\Users\utente\progetti\esempio! Se mancano cartelle recenti, chiama pick_folder!
   async function openHarness(
     harness: HarnessInfo,
@@ -1228,13 +1236,36 @@ export function createAppState(injectedApi?: PrefyreApi) {
     }
 
     try {
-      const session = await api.invoke('open_harness', {
-        harnessId: harness.id,
-        cwd: folder,
-        fullAccess,
-        cols: TERMINAL_COLS,
-        rows: TERMINAL_ROWS,
-      });
+      let session: TerminalSession | null;
+      // cartella sparita nel frattempo: si sceglie e si riprova con lo stesso harness
+      for (;;) {
+        try {
+          session = await api.invoke('open_harness', {
+            harnessId: harness.id,
+            cwd: folder,
+            fullAccess,
+            cols: TERMINAL_COLS,
+            rows: TERMINAL_ROWS,
+          });
+          break;
+        } catch (err) {
+          const failure = asAppError(err);
+          if (failure.code !== 'not-found' || !failure.message.startsWith('La cartella non esiste')) throw err;
+          resolveError(`open:${harness.id}`);
+          const notice = pushToast(
+            {
+              tone: 'warn',
+              title: 'La cartella non esiste più',
+              detail: `${folder}. Scegline un’altra per aprire ${harness.name}.`,
+            },
+            15000,
+          );
+          folder = await pickFolder();
+          dismissToast(notice);
+          await refreshSettings();
+          if (!folder) return null;
+        }
+      }
       resolveError(`open:${harness.id}`);
       if (session === null) {
         pushToast({
@@ -1247,11 +1278,7 @@ export function createAppState(injectedApi?: PrefyreApi) {
       terminals = [...terminals, { ...session, alive: session.alive && !exitedTerminalIds.has(session.id) }];
       activeTerminalId = session.id;
       navigate('harnesses');
-      await loadSection('settings', () => api.invoke('get_settings'), (s) => {
-        settingsLoaded = true;
-        resolveError('settings-load');
-        settings = s;
-      });
+      await refreshSettings();
       pushToast({
         tone: fullAccess ? 'warn' : 'ok',
         title: `Terminale ${harness.name} avviato`,
@@ -1259,8 +1286,12 @@ export function createAppState(injectedApi?: PrefyreApi) {
       });
       return session;
     } catch (err) {
-      reportError(err, 'Apertura del terminale non riuscita', 'Verifica che l’harness sia installato e che la cartella esista.', {
-        label: 'Scegli cartella',
+      const hint =
+        asAppError(err).code === 'engine-missing'
+          ? 'Verifica che l’harness sia installato.'
+          : 'Controlla il messaggio e riprova.';
+      reportError(err, 'Apertura del terminale non riuscita', hint, {
+        label: 'Apri Harness',
         run: () => {
           navigate('harnesses');
         },
@@ -1648,6 +1679,7 @@ export function createAppState(injectedApi?: PrefyreApi) {
     applyHarnessSetup,
     restoreHarness,
     openHarness,
+    refreshSettings,
     writeTerminal,
     resizeTerminal,
     closeTerminal,

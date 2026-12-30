@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import type { HarnessInfo, HarnessSetupPreview, TerminalSession } from '../contract';
   import type { AppStateStore } from '../state/appState.svelte';
   import { parseUnifiedDiff } from '../utils/diff';
@@ -24,10 +24,22 @@
   let confirmRestoreFor = $state<HarnessInfo | null>(null);
   let confirmCloseFor = $state<TerminalSession | null>(null);
 
+  // l'elenco si rilegge entrando: una cartella può essere sparita da allora
+  onMount(() => void store.refreshSettings());
+
+  /** la cartella è stata scelta o scritta: una lettura che arriva dopo non la cambia */
+  let chosenFolder = false;
+
+  function chooseFolder(folder: string): void {
+    chosenFolder = true;
+    selectedFolder = folder;
+  }
+
   $effect(() => {
-    if (!selectedFolder && store.settings.recentFolders.length > 0) {
-      selectedFolder = store.settings.recentFolders[0];
-    }
+    const recent = store.settings.recentFolders;
+    if (chosenFolder) return;
+    // la preselezione segue l'elenco: una cartella non più proposta non resta
+    selectedFolder = recent[0] ?? '';
   });
 
   // Un modello in errore o in arresto non conta come attivo
@@ -81,7 +93,7 @@
   async function handlePickFolder(): Promise<void> {
     const picked = await store.pickFolder();
     if (picked) {
-      selectedFolder = picked;
+      chooseFolder(picked);
     }
   }
 
@@ -146,7 +158,9 @@
     const useFullAccess = fullAccessSession;
     // Accesso completo non resta MAI attivo per la sessione successiva
     fullAccessSession = false;
-    await store.openHarness(h, selectedFolder || undefined, useFullAccess);
+    const session = await store.openHarness(h, selectedFolder || undefined, useFullAccess);
+    // la cartella può essere cambiata durante l'avvio
+    if (session) chooseFolder(session.cwd);
   }
 </script>
 
@@ -181,6 +195,7 @@
             type="text"
             class="mono cwd-input"
             bind:value={selectedFolder}
+            oninput={() => (chosenFolder = true)}
             placeholder="Scegli una cartella con Sfoglia..."
           />
           <button type="button" class="btn-outline-sm" onclick={() => void handlePickFolder()}>
@@ -195,7 +210,7 @@
                 type="button"
                 class={['recent-chip mono', selectedFolder === folder && 'active']}
                 title={folder}
-                onclick={() => (selectedFolder = folder)}
+                onclick={() => chooseFolder(folder)}
               >
                 {shortFolderLabel(folder)}
               </button>
@@ -206,7 +221,7 @@
                 aria-label="Altre cartelle recenti"
                 data-testid="recent-more"
                 value={otherRecentFolders.includes(selectedFolder) ? selectedFolder : ''}
-                onchange={(e) => (selectedFolder = e.currentTarget.value)}
+                onchange={(e) => chooseFolder(e.currentTarget.value)}
               >
                 <option value="" disabled>Altre ({otherRecentFolders.length})</option>
                 {#each otherRecentFolders as folder (folder)}

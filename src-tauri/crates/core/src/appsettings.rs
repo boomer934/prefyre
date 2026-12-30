@@ -2,6 +2,48 @@
 use crate::manifest::write_atomic;
 use crate::types::*;
 use std::path::Path;
+use std::sync::mpsc::channel;
+use std::time::{Duration, Instant};
+
+/** Oltre questo tempo un disco di rete o rimovibile conta come «non risponde». */
+const FOLDER_WAIT: Duration = Duration::from_millis(700);
+
+/**
+ * Le cartelle recenti da proporre: quelle che ci sono, poi quelle di cui il
+ * disco non ha ancora risposto. Le mancanti si tolgono solo da questo elenco.
+ */
+pub fn reachable(folders: Vec<String>) -> Vec<String> {
+    reachable_with(folders, FOLDER_WAIT, |f| Path::new(f).is_dir())
+}
+
+fn reachable_with(
+    folders: Vec<String>,
+    wait: Duration,
+    exists: impl Fn(&str) -> bool + Clone + Send + 'static,
+) -> Vec<String> {
+    let (send, receive) = channel();
+    // insieme: un disco lento non ritarda gli altri
+    for (i, folder) in folders.iter().cloned().enumerate() {
+        let (send, exists) = (send.clone(), exists.clone());
+        std::thread::spawn(move || {
+            let _ = send.send((i, exists(&folder)));
+        });
+    }
+    drop(send);
+    let end = Instant::now() + wait;
+    let mut found = vec![None; folders.len()];
+    while let Ok((i, there)) = receive.recv_timeout(end.saturating_duration_since(Instant::now())) {
+        found[i] = Some(there);
+    }
+    let pick = |wanted: Option<bool>| {
+        folders
+            .iter()
+            .zip(&found)
+            .filter(move |(_, f)| **f == wanted)
+            .map(|(folder, _)| folder.clone())
+    };
+    pick(Some(true)).chain(pick(None)).collect()
+}
 
 fn invalid(message: &str) -> AppError {
     AppError::new("config-invalid", message)
@@ -74,6 +116,30 @@ pub fn load(data: &Path) -> AppSettings {
     }
 }
 
+/**
+ * La chiusura nell'area di notifica era predefinita e il valore restava scritto:
+ * una volta sola si passa al nuovo predefinito, poi vale la scelta dell'utente.
+ */
+pub fn adopt_close_default(data: &Path) {
+    let marker = data.join("chiusura-predefinita.v2");
+    if marker.exists() {
+        return;
+    }
+    // prima il segno: senza, al prossimo avvio si toglierebbe di nuovo una scelta
+    if write_atomic(&marker, b"").is_err() {
+        return;
+    }
+    if data.join("settings.json").exists() {
+        let mut settings = load(data);
+        if settings.close_to_tray {
+            settings.close_to_tray = false;
+            if save(data, &settings).is_err() {
+                let _ = std::fs::remove_file(&marker);
+            }
+        }
+    }
+}
+
 pub fn save(data: &Path, settings: &AppSettings) -> Result<AppSettings> {
     validate(settings)?;
     let text = serde_json::to_string_pretty(settings).expect("impostazioni serializzabili");
@@ -119,6 +185,54 @@ mod tests {
         let mut none = themed("custom", "#000000", 1.0);
         none.theme.custom = None;
         assert!(validate(&none).is_err());
+    }
+
+    #[test]
+    fn un_disco_muto_non_blocca_e_non_passa_davanti() {
+        let start = Instant::now();
+        let shown = reachable_with(
+            ["muta", "manca", "c-e"].map(String::from).to_vec(),
+            Duration::from_millis(200),
+            |f| {
+                if f == "muta" {
+                    std::thread::sleep(Duration::from_secs(20));
+                }
+                f == "c-e"
+            },
+        );
+        assert_eq!(shown, ["c-e", "muta"]);
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn il_vecchio_predefinito_si_cambia_una_volta_sola() {
+        let dir = tempfile::tempdir().unwrap();
+        let tray = AppSettings {
+            close_to_tray: true,
+            ..Default::default()
+        };
+        save(dir.path(), &tray).unwrap();
+        adopt_close_default(dir.path());
+        assert!(!load(dir.path()).close_to_tray);
+        // riattivata dall'utente: resta
+        save(dir.path(), &tray).unwrap();
+        adopt_close_default(dir.path());
+        assert!(load(dir.path()).close_to_tray);
+    }
+
+    #[test]
+    fn senza_il_segno_la_scelta_non_si_tocca() {
+        let dir = tempfile::tempdir().unwrap();
+        let tray = AppSettings {
+            close_to_tray: true,
+            ..Default::default()
+        };
+        save(dir.path(), &tray).unwrap();
+        // una cartella al posto del file provvisorio: il segno non si scrive
+        let busy = format!("chiusura-predefinita.v2.{}.tmp", std::process::id());
+        std::fs::create_dir(dir.path().join(busy)).unwrap();
+        adopt_close_default(dir.path());
+        assert!(load(dir.path()).close_to_tray);
     }
 
     #[test]

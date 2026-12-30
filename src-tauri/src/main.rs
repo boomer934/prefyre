@@ -218,13 +218,14 @@ fn list_bench(core: App<'_>) -> Vec<BenchResult> {
 
 #[tauri::command(async)]
 fn get_settings(core: App<'_>) -> AppSettings {
-    core.get_settings()
+    core.shown_settings()
 }
 
 #[tauri::command(async)]
 fn save_settings(core: App<'_>, settings: AppSettings) -> Result<AppSettings> {
     let before = core.get_settings().start_with_windows;
-    let saved = core.save_settings(&settings)?;
+    let mut saved = core.save_settings(&settings)?;
+    saved.recent_folders = plancia_core::appsettings::reachable(saved.recent_folders);
     if saved.start_with_windows != before {
         desktop::autostart(saved.start_with_windows)?;
     }
@@ -333,9 +334,14 @@ fn chat_cancel(core: App<'_>, chat_id: String) {
 }
 
 #[tauri::command(async)]
-fn pick_folder(app: AppHandle) -> Option<String> {
+fn pick_folder(app: AppHandle, core: App<'_>) -> Option<String> {
+    let title = core.take_missing_folder().map_or_else(
+        || "Scegli una cartella".into(),
+        |gone| format!("La cartella {gone} non esiste più: scegline un'altra"),
+    );
     app.dialog()
         .file()
+        .set_title(title)
         .blocking_pick_folder()
         .and_then(|p| p.into_path().ok())
         .map(|p| p.to_string_lossy().into_owned())
@@ -388,6 +394,7 @@ fn watch(app: AppHandle, core: Arc<Core>) {
 
 fn main() {
     win::run_ctrl_c_helper();
+    desktop::wait_for_closing();
     let dirs = Dirs::from_env();
     // posizione e misura stanno con gli altri dati
     let window_file = dirs.data.join("window.json").to_string_lossy().into_owned();
@@ -422,6 +429,7 @@ fn main() {
                     };
                 }),
             ));
+            plancia_core::appsettings::adopt_close_default(&core.catalog.dirs.data);
             app.manage(core.clone());
             let live = Arc::new(Telemetry::default());
             app.manage(live.clone());
@@ -481,10 +489,8 @@ fn main() {
         .expect("avvio dell'app")
         .run(|app, event| {
             if let RunEvent::Exit = event {
-                // il Job Object chiuderebbe comunque il motore: qui con garbo
-                let core = app.state::<Arc<Core>>();
-                core.terminals.close_all();
-                core.runner.shutdown();
+                // il Job Object chiuderebbe comunque tutto: qui con garbo
+                app.state::<Arc<Core>>().close_everything();
             }
         });
 }

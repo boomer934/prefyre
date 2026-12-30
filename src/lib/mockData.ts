@@ -896,7 +896,7 @@ export function createDemoModels(): ModelEntry[] {
 }
 
 export const INITIAL_SETTINGS: AppSettings = {
-  closeToTray: true,
+  closeToTray: false,
   startWithWindows: false,
   motion: 'system',
   tempAlertC: 83,

@@ -156,7 +156,10 @@
     <div class="set-row">
       <div>
         <strong>Riduci nell’area di notifica alla chiusura</strong>
-        <p class="sub-note">Mantiene l’icona nella barra di sistema per controllare o fermare il modello rapidamente.</p>
+        <p class="sub-note">
+          Se è attivo, chiudendo la finestra modelli e harness restano accesi e l’icona resta vicino all’orologio. Se è
+          disattivo, la chiusura ferma tutto ciò che Prefyre ha avviato. «Esci» dal menu dell’icona ferma sempre tutto.
+        </p>
       </div>
       <button
         type="button"
