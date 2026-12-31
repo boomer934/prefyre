@@ -1,54 +1,135 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import type { GlobalErrorBanner, ToastItem } from '../state/appState.svelte';
+  import AppIcon from './AppIcon.svelte';
 
   interface Props {
     toasts: ToastItem[];
-    errorBanner: GlobalErrorBanner | null;
+    errorBanner?: GlobalErrorBanner | null;
     onDismissToast: (id: string) => void;
-    onDismissError: () => void;
+    onDismissError?: () => void;
   }
 
-  let { toasts, errorBanner, onDismissToast, onDismissError }: Props = $props();
+  let {
+    toasts,
+    errorBanner = null,
+    onDismissToast,
+    onDismissError = () => {},
+  }: Props = $props();
 
-  // un errore non lascia il posto ad avvisi meno importanti arrivati dopo
-  const activeToast = $derived(
-    [...toasts].reverse().find((t) => t.tone === 'err') ?? toasts.at(-1) ?? null,
-  );
-  const others = $derived(toasts.filter((t) => t.id !== activeToast?.id).reverse());
-  const extraCount = $derived(Math.max(0, toasts.length - 1));
-  const hasMore = $derived(activeToast !== null && (activeToast.tone === 'err' || !!activeToast.detail));
+  const orderedToasts = $derived([...toasts].reverse());
 
-  // testo intero sopra il contenuto: la finestra non si muove
-  let openFor = $state<string | null>(null);
-  const detailsOpen = $derived(openFor !== null && openFor === activeToast?.id);
-  let detailsBtn: HTMLButtonElement | undefined = $state();
-  let showOthers = $state(false);
-  const othersOpen = $derived(showOthers && others.length > 0);
-  let moreBtn: HTMLButtonElement | undefined = $state();
+  // Se ne vedono due (prima gli errori, poi i più recenti): gli altri stanno dietro «Altri N»
+  const MAX_VISIBLE = 2;
+  let expanded = $state(false);
+  const shown = $derived.by(() => {
+    if (expanded) return orderedToasts;
+    const errors = orderedToasts.filter((t) => t.tone === 'err');
+    const others = orderedToasts.filter((t) => t.tone !== 'err');
+    const picked = new Set([...errors, ...others].slice(0, MAX_VISIBLE));
+    return orderedToasts.filter((t) => picked.has(t));
+  });
+  const floating = $derived(shown.filter((t) => t.tone !== 'err'));
+  const errors = $derived(shown.filter((t) => t.tone === 'err'));
+  const extra = $derived(Math.max(0, orderedToasts.length - MAX_VISIBLE));
+  $effect(() => {
+    if (extra === 0) expanded = false;
+  });
 
-  function closeOnEscape(ev: KeyboardEvent): void {
-    if (ev.key !== 'Escape' || !(detailsOpen || othersOpen)) return;
-    ev.preventDefault();
-    // Esc chiude solo il riquadro, non il dialogo sotto
-    ev.stopPropagation();
-    (detailsOpen ? detailsBtn : moreBtn)?.focus();
-    openFor = null;
-    showOthers = false;
+  // Solo gli errori riservano spazio: la schermata si accorcia di quanto occupano
+  let errorHeight = $state(0);
+  $effect(() => {
+    // nei dialoghi c'è solo il banner: lo spazio lo misura la pila dell'app
+    if (errorBanner) return;
+    const h = errors.length > 0 ? errorHeight + 16 : 0;
+    document.documentElement.style.setProperty('--toast-h', `${h}px`);
+  });
+
+  // Un avviso normale non sposta nulla: se nell'angolo c'è un comando, sale lui sopra il comando
+  let floatEl: HTMLDivElement | undefined = $state();
+  let lift = $state(0);
+
+  type Box = { left: number; right: number; top: number; bottom: number };
+  const CONTROLS = ':is(button, input, select, textarea, a[href])';
+
+  /** Riquadri dei comandi dentro `scope`, ritagliati a ciò che si vede davvero. */
+  function commandBoxes(scope: string): Box[] {
+    const controls = document.querySelectorAll(`${scope} ${CONTROLS}`);
+    return [...controls].map((el) => {
+      let { left, right, top, bottom } = el.getBoundingClientRect();
+      for (let a = el.parentElement; a && a !== document.body; a = a.parentElement) {
+        if (getComputedStyle(a).overflowY === 'visible') continue;
+        const c = a.getBoundingClientRect();
+        left = Math.max(left, c.left);
+        right = Math.min(right, c.right);
+        top = Math.max(top, c.top);
+        bottom = Math.min(bottom, c.bottom);
+      }
+      return { left, right, top, bottom };
+    }).filter((r) => r.right > r.left && r.bottom > r.top);
+  }
+
+  function dodge(): void {
+    // sotto il puntatore non si muove: lo si sta per chiudere o premere
+    if (!floatEl || floatEl.querySelector(':hover')) return;
+    const own = floatEl.getBoundingClientRect();
+    const base = own.bottom + lift;
+
+    /** Di quanto salire per non toccare nessun riquadro; `null` se non c'è posto. */
+    function liftOver(boxes: Box[]): number | null {
+      let bottom = base;
+      for (;;) {
+        const top = bottom - own.height;
+        const hits = boxes.filter((r) => r.left < own.right && r.right > own.left && r.top < bottom && r.bottom > top);
+        if (hits.length === 0) return top < 0 ? null : Math.round(base - bottom);
+        bottom = Math.min(...hits.map((r) => r.top)) - 4;
+      }
+    }
+
+    // con un foglio aperto ciò che sta dietro non si usa: se non c'è posto per tutti, contano i suoi comandi
+    const sheet = [...commandBoxes('[aria-modal="true"]'), ...commandBoxes('.caption')];
+    // in mancanza d'altro si sta almeno sopra i pulsanti in fondo al foglio; senza fogli resta nell'angolo
+    lift =
+      liftOver([...commandBoxes('.app-shell'), ...sheet]) ??
+      liftOver(sheet) ??
+      liftOver(commandBoxes('[aria-modal="true"] .foot')) ??
+      0;
+  }
+
+  $effect(() => {
+    if (floating.length === 0) {
+      lift = 0;
+      return;
+    }
+    // la schermata sotto può cambiare o scorrere mentre l'avviso è visibile
+    const first = requestAnimationFrame(() => untrack(dodge));
+    const again = setInterval(dodge, 200);
+    return () => {
+      cancelAnimationFrame(first);
+      clearInterval(again);
+    };
+  });
+
+  function dotClass(tone: ToastItem['tone']): string {
+    if (tone === 'ok') return 'ok';
+    if (tone === 'warn') return 'warn';
+    if (tone === 'err') return 'err';
+    return '';
   }
 </script>
 
 {#if errorBanner}
-  <div class="error-banner" role="alert" data-testid="global-error-banner">
-    <div class="err-body">
+  <div class="avviso" role="alert" data-testid="global-error-banner">
+    <div class="err-copy">
       <strong>{errorBanner.title}</strong>
-      <span class="err-cause">{errorBanner.cause}</span>
-      <span class="err-sug">Azione consigliata: {errorBanner.suggestion}</span>
+      <p class="sub">{errorBanner.cause}</p>
+      <p class="sub">{errorBanner.suggestion}</p>
     </div>
-    <div class="err-actions">
+    <div class="row">
       {#if errorBanner.actionLabel && errorBanner.onAction}
         <button
           type="button"
-          class="err-btn"
+          class="btn"
           onclick={() => {
             errorBanner.onAction?.();
             onDismissError();
@@ -57,309 +138,88 @@
           {errorBanner.actionLabel}
         </button>
       {/if}
-      <button type="button" class="err-btn subtle" onclick={onDismissError}>Chiudi</button>
+      <button type="button" class="btn plain" onclick={onDismissError}>Chiudi</button>
     </div>
   </div>
 {/if}
 
-{#if activeToast}
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div
-    class="toast-stack"
-    aria-live="polite"
-    aria-label="Notifiche"
-    data-testid="toast-stack"
-    onkeydown={closeOnEscape}
-  >
-    <div
-      class="toast-item {activeToast.tone}"
-      role="status"
-      title={activeToast.detail ? `${activeToast.title} — ${activeToast.detail}` : activeToast.title}
-    >
-      <div class="toast-copy">
-        <strong>{activeToast.title}</strong>
-        {#if activeToast.detail}
-          <span class="toast-detail">{activeToast.detail}</span>
-        {/if}
-      </div>
-      <div class="toast-btns">
-        {#if extraCount > 0}
-          <button
-            bind:this={moreBtn}
-            type="button"
-            class="toast-more mono"
-            aria-label="Altri {extraCount} avvisi"
-            aria-expanded={othersOpen}
-            onclick={() => {
-              showOthers = !othersOpen;
-              openFor = null;
-            }}
-          >
-            +{extraCount}
-          </button>
-        {/if}
-        {#if hasMore}
-          <button
-            bind:this={detailsBtn}
-            type="button"
-            class="toast-act"
-            aria-expanded={detailsOpen}
-            onclick={() => {
-              openFor = detailsOpen ? null : activeToast.id;
-              showOthers = false;
-            }}
-          >
-            Dettagli
-          </button>
-        {/if}
-        {#if activeToast.actionLabel && activeToast.onAction}
-          <button
-            type="button"
-            class="toast-act"
-            onclick={() => {
-              // l'azione può cambiare l'elenco: si chiude l'avviso premuto, non quello che gli subentra
-              const id = activeToast.id;
-              activeToast.onAction?.();
-              onDismissToast(id);
-            }}
-          >
-            {activeToast.actionLabel}
-          </button>
-        {/if}
-        <button
-          type="button"
-          class="toast-close"
-          aria-label="Chiudi notifica"
-          onclick={() => onDismissToast(activeToast.id)}
-        >
-          ×
-        </button>
-      </div>
+{#snippet item(t: ToastItem)}
+  <div class="toast" role={t.tone === 'err' ? 'alert' : 'status'}>
+    <i class={['dot', dotClass(t.tone)]} aria-hidden="true"></i>
+    <div class="grow toast-text">
+      <strong>{t.title}</strong>
+      {#if t.detail}
+        <div class="sub">{t.detail}</div>
+      {/if}
     </div>
-    {#if othersOpen}
-      <div class="toast-pop" role="region" aria-label="Altri avvisi" data-testid="toast-others">
-        <ul>
-          {#each others as t (t.id)}
-            <li>
-              <div>
-                <strong>{t.title}</strong>
-                {#if t.detail}<p>{t.detail}</p>{/if}
-              </div>
-              {#if t.actionLabel && t.onAction}
-                <button
-                  type="button"
-                  class="toast-act"
-                  onclick={() => {
-                    t.onAction?.();
-                    onDismissToast(t.id);
-                  }}
-                >
-                  {t.actionLabel}
-                </button>
-              {/if}
-              <button type="button" class="toast-close" aria-label="Chiudi: {t.title}" onclick={() => onDismissToast(t.id)}>
-                ×
-              </button>
-            </li>
-          {/each}
-        </ul>
-      </div>
+    {#if t.actionLabel && t.onAction}
+      <button
+        type="button"
+        class="btn"
+        onclick={() => {
+          const id = t.id;
+          t.onAction?.();
+          onDismissToast(id);
+        }}
+      >
+        {t.actionLabel}
+      </button>
     {/if}
-    {#if detailsOpen}
-      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-      <div class="toast-pop" role="region" aria-label="Dettagli dell'avviso" tabindex="0" data-testid="toast-details">
-        <strong>{activeToast.title}</strong>
-        {#if activeToast.detail}<p>{activeToast.detail}</p>{/if}
+    <button
+      type="button"
+      class="ib"
+      aria-label="Chiudi notifica"
+      title="Chiudi notifica"
+      onclick={() => onDismissToast(t.id)}
+    >
+      <AppIcon name="x" size="sm" />
+    </button>
+  </div>
+{/snippet}
+
+{#snippet more()}
+  {#if extra > 0}
+    <button type="button" class="btn toast-more" aria-expanded={expanded} onclick={() => (expanded = !expanded)}>
+      {expanded ? 'Mostra meno' : `Altri ${extra}`}
+    </button>
+  {/if}
+{/snippet}
+
+{#if orderedToasts.length > 0}
+  <div class="toast-stack-layer" aria-live="polite" aria-label="Notifiche" data-testid="toast-stack">
+    <div class="toasts-float" bind:this={floatEl} style:--lift="{lift}px">
+      {#each floating as t (t.id)}
+        {@render item(t)}
+      {/each}
+      {#if errors.length === 0}{@render more()}{/if}
+    </div>
+    {#if errors.length > 0}
+      <div class="toasts-err" bind:offsetHeight={errorHeight}>
+        {#each errors as t (t.id)}
+          {@render item(t)}
+        {/each}
+        {@render more()}
       </div>
     {/if}
   </div>
 {/if}
 
 <style>
-  .error-banner {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 14px;
-    padding: 10px 14px;
-    border-radius: var(--radius-md);
-    background: var(--accent-err-soft);
-    border: 1px solid var(--accent-err);
-    color: var(--accent-err-ink);
-    font-size: 12.5px;
-    flex-shrink: 0;
-  }
-  .err-body {
-    display: flex;
-    flex-direction: column;
+  .err-copy {
+    display: grid;
     gap: 2px;
   }
-  .err-cause {
-    opacity: 0.92;
-  }
-  .err-sug {
-    font-weight: 550;
-  }
-  .err-actions {
-    display: flex;
-    gap: 8px;
-    flex-shrink: 0;
-  }
-  .err-btn {
-    padding: 5px 10px;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--accent-err);
-    background: var(--bg-surface);
-    color: var(--ink-primary);
-    font-size: 12px;
-    font-weight: 600;
-    cursor: pointer;
-  }
-  .err-btn.subtle {
-    background: transparent;
-    color: var(--accent-err-ink);
+
+  .toast-text {
+    overflow-wrap: anywhere;
   }
 
-  .toast-stack {
-    position: relative;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 100%;
-    max-width: min(520px, 100%);
-    pointer-events: none;
+  .toast-text strong {
+    display: block;
+    font-weight: 550;
   }
-  .toast-item {
-    pointer-events: auto;
-    display: inline-flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    max-width: 100%;
-    height: 28px;
-    padding: 0 10px;
-    border-radius: var(--radius-md);
-    background: var(--bg-surface-2);
-    border: 1px solid var(--border-strong);
-    color: var(--ink-primary);
-    font-size: 12px;
-    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
-    overflow: hidden;
-  }
-  .toast-item.ok {
-    border-left: 3px solid var(--accent-ok);
-  }
-  .toast-item.warn {
-    border-left: 3px solid var(--accent-warn);
-  }
-  .toast-item.err {
-    border-left: 3px solid var(--accent-err);
-  }
-  .toast-item.info {
-    border-left: 3px solid var(--accent-prefill);
-  }
-  .toast-copy {
-    display: inline-flex;
-    align-items: baseline;
-    gap: 6px;
-    min-width: 0;
-    overflow: hidden;
-  }
-  /* il titolo non si restringe: cede solo il dettaglio */
-  .toast-copy strong {
-    white-space: nowrap;
-    flex: 0 0 auto;
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .toast-detail {
-    font-size: 11.5px;
-    color: var(--ink-secondary);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    min-width: 0;
-    flex: 1 1 0;
-  }
-  .toast-detail::before {
-    content: '·';
-    margin-right: 6px;
-    opacity: 0.65;
-  }
-  .toast-pop {
-    position: absolute;
-    top: calc(100% + 6px);
-    left: 0;
-    right: 0;
-    max-height: 60vh;
-    overflow-y: auto;
-    padding: 10px 12px;
-    border-radius: var(--radius-md);
-    /* fondo pieno: sotto c'è del testo */
-    background: linear-gradient(var(--bg-surface-2), var(--bg-surface-2)), var(--bg-chamber);
-    border: 1px solid var(--border-strong);
-    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.4);
-    color: var(--ink-primary);
-    font-size: 12.5px;
-    line-height: 1.45;
-    overflow-wrap: anywhere;
-    pointer-events: auto;
-  }
-  .toast-pop p {
-    margin: 4px 0 0;
-  }
-  .toast-pop ul {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-  .toast-pop li {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 8px;
-  }
-  .toast-pop li > div {
-    flex: 1 1 auto;
-    min-width: 0;
-  }
-  .toast-more {
-    background: transparent;
-    cursor: pointer;
-    font-size: 10.5px;
-    padding: 1px 5px;
-    border-radius: 999px;
-    border: 1px solid var(--border-hairline);
-    color: var(--ink-secondary);
-    flex-shrink: 0;
-  }
-  .toast-btns {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-shrink: 0;
-  }
-  .toast-act {
-    padding: 3px 8px;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--border-strong);
-    background: var(--bg-surface);
-    color: var(--ink-primary);
-    font-size: 11.5px;
-    font-weight: 600;
-    cursor: pointer;
-  }
-  .toast-close {
-    border: none;
-    background: transparent;
-    color: var(--ink-secondary);
-    font-size: 16px;
-    line-height: 1;
-    cursor: pointer;
-    padding: 0 2px;
+
+  .toast-text .sub {
+    margin-top: 2px;
   }
 </style>

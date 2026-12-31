@@ -3,11 +3,11 @@
   import type { TerminalSession } from '../contract';
   import type { TerminalRegistry, TerminalView } from '../terminal/xtermRegistry';
   import { openExternalLink, safeHttpUrl } from '../utils/externalLinks';
+  import AppIcon from './AppIcon.svelte';
   import ConfirmModal from './ConfirmModal.svelte';
 
   interface Props {
     session: TerminalSession;
-    /** istanze xterm vive quanto la sessione: il riquadro le attacca soltanto */
     views: TerminalRegistry;
   }
 
@@ -18,7 +18,6 @@
   let searchQuery = $state('');
   let searchInputEl: HTMLInputElement | undefined = $state();
   let copyFeedback = $state<string | null>(null);
-  /** link cliccato in attesa di conferma */
   let pendingLink = $state<string | null>(null);
 
   let view: TerminalView | null = null;
@@ -43,11 +42,6 @@
       });
   }
 
-  /**
-   * Incolla passando da term.paste(): xterm normalizza gli a capo e, se il processo ha attivato
-   * l'incolla protetto (ESC[?2004h), racchiude il testo fra ESC[200~ e ESC[201~. Il testo non va
-   * mai inviato grezzo al processo.
-   */
   function triggerPaste(): void {
     const term = view?.term;
     if (!session.alive || !term) return;
@@ -57,7 +51,7 @@
         if (text && session.alive) term.paste(text);
       })
       .catch(() => {
-        copyFeedback = 'Incolla dagli appunti non disponibile';
+        copyFeedback = 'Appunti non disponibili';
         setTimeout(() => (copyFeedback = null), 1800);
       });
   }
@@ -70,7 +64,6 @@
   function confirmLink(): void {
     const url = pendingLink;
     pendingLink = null;
-    // il ripiego (copia negli appunti) è dentro `openExternalLink`
     if (url !== null) openExternalLink(url);
   }
 
@@ -109,65 +102,92 @@
   });
 </script>
 
-<div class="xterm-shell" data-testid="xterm-pane">
-  <div class="xterm-toolbar">
-    <span class="xterm-meta mono">
-      {session.cwd} · {session.alive ? 'Attivo' : 'Terminato'}
-    </span>
-    <div class="xterm-actions">
-      {#if copyFeedback}
-        <span class="copy-fb">{copyFeedback}</span>
-      {/if}
-      <button type="button" class="xt-btn" onclick={triggerCopy} title="Copia selezione (Ctrl+Shift+C)">
-        Copia
-      </button>
-      <button type="button" class="xt-btn" onclick={triggerPaste} disabled={!session.alive} title="Incolla (Ctrl+Shift+V)">
-        Incolla
-      </button>
-      <button type="button" class="xt-btn" onclick={openSearch} title="Cerca nel terminale (Ctrl+F)">
-        Cerca
-      </button>
-    </div>
-  </div>
-
+<div class="term" data-testid="xterm-pane">
   {#if session.harnessId === 'deepseek-harness'}
     <p class="xterm-notice" data-testid="deepseek-browser-note">
-      {#if session.alive}
-        DeepSeek Harness lavora nel browser: questo terminale resta vuoto perché tiene acceso il server locale.
-      {:else}
-        DeepSeek Harness lavora nel browser: il server locale di questa scheda è terminato.
-      {/if}
+      {session.alive
+        ? 'DeepSeek Harness lavora nel browser: questo terminale resta aperto per tenere acceso il server locale.'
+        : 'DeepSeek Harness lavora nel browser: il server locale di questa scheda è terminato.'}
     </p>
   {/if}
 
-  {#if searchOpen}
-    <div class="xterm-search-bar" role="search" data-testid="xterm-search-bar">
-      <input
-        bind:this={searchInputEl}
-        type="search"
-        class="xt-search-input"
-        bind:value={searchQuery}
-        placeholder="Cerca nel terminale..."
-        aria-label="Cerca nel terminale"
-        oninput={findNext}
-        onkeydown={(e) => {
-          if (e.key === 'Enter') {
-            e.preventDefault();
-            if (e.shiftKey) findPrev();
-            else findNext();
-          } else if (e.key === 'Escape') {
-            e.preventDefault();
-            closeSearch();
-          }
-        }}
-      />
-      <button type="button" class="xt-btn" onclick={findPrev}>Precedente</button>
-      <button type="button" class="xt-btn" onclick={findNext}>Successivo</button>
-      <button type="button" class="xt-btn" onclick={closeSearch}>Chiudi</button>
-    </div>
-  {/if}
-
   <div class="xterm-host" bind:this={hostEl}></div>
+
+  <div class="term-f">
+    <span class="cut grow dim">
+      {session.cwd}{session.alive ? '' : ', terminato'}
+    </span>
+
+    {#if copyFeedback}
+      <span class="sub ok">{copyFeedback}</span>
+    {/if}
+
+    {#if searchOpen}
+      <div class="row" role="search" data-testid="xterm-search-bar" style="gap: 4px">
+        <label class="search" style="width: 210px">
+          <AppIcon name="search" size="sm" />
+          <input
+            bind:this={searchInputEl}
+            type="search"
+            class="field"
+            bind:value={searchQuery}
+            placeholder="Cerca nel terminale"
+            aria-label="Cerca nel terminale"
+            oninput={findNext}
+            onkeydown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                if (e.shiftKey) findPrev();
+                else findNext();
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                closeSearch();
+              }
+            }}
+          />
+        </label>
+        <button type="button" class="btn plain" onclick={findPrev}>Prec.</button>
+        <button type="button" class="btn plain" onclick={findNext}>Succ.</button>
+        <button
+          type="button"
+          class="ib"
+          aria-label="Chiudi ricerca"
+          title="Chiudi ricerca"
+          onclick={closeSearch}
+        >
+          <AppIcon name="x" size="sm" />
+        </button>
+      </div>
+    {:else}
+      <button
+        type="button"
+        class="ib"
+        aria-label="Cerca nel terminale (Ctrl F)"
+        title="Cerca nel terminale (Ctrl F)"
+        onclick={openSearch}
+      >
+        <AppIcon name="search" size="sm" />
+      </button>
+    {/if}
+
+    <button
+      type="button"
+      class="btn plain"
+      title="Copia selezione (Ctrl Maiusc C)"
+      onclick={triggerCopy}
+    >
+      Copia
+    </button>
+    <button
+      type="button"
+      class="btn plain"
+      disabled={!session.alive}
+      title="Incolla (Ctrl Maiusc V)"
+      onclick={triggerPaste}
+    >
+      Incolla
+    </button>
+  </div>
 </div>
 
 <ConfirmModal
@@ -181,92 +201,12 @@
 />
 
 <style>
-  .xterm-shell {
-    display: flex;
-    flex-direction: column;
-    flex: 1 1 auto;
-    min-height: 280px;
-    border-radius: var(--radius-md);
-    border: 1px solid var(--border-strong);
-    background: var(--bg-chamber);
-    overflow: hidden;
-  }
-
-  .xterm-toolbar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    padding: 6px 10px;
-    background: var(--bg-surface);
-    border-bottom: 1px solid var(--border-hairline);
-    font-size: 11.5px;
-    flex-shrink: 0;
-  }
-
-  .xterm-meta {
-    color: var(--ink-secondary);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .xterm-actions {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-shrink: 0;
-  }
-
-  .copy-fb {
-    font-size: 11px;
-    color: var(--accent-ok);
-  }
-
-  .xt-btn {
-    padding: 3px 8px;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--border-strong);
-    background: var(--bg-surface-2);
-    color: var(--ink-primary);
-    font-size: 11.5px;
-    font-weight: 550;
-    cursor: pointer;
-  }
-  .xt-btn:disabled {
-    opacity: 0.45;
-    cursor: not-allowed;
-  }
-
   .xterm-notice {
-    margin: 0;
-    padding: 6px 10px;
-    background: var(--bg-surface-2);
-    border-bottom: 1px solid var(--border-hairline);
-    color: var(--ink-secondary);
-    font-size: 12px;
-    line-height: 1.35;
-    flex-shrink: 0;
-  }
-
-  .xterm-search-bar {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 6px 10px;
-    background: var(--bg-surface-2);
-    border-bottom: 1px solid var(--border-hairline);
-    flex-shrink: 0;
-  }
-
-  .xt-search-input {
-    flex: 1 1 auto;
-    padding: 4px 8px;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--border-strong);
-    background: var(--bg-surface);
-    color: var(--ink-primary);
-    font-size: 12px;
+    padding: 9px 16px;
+    border-bottom: 1px solid var(--line);
+    color: var(--ink-2);
+    font-size: var(--t-sub);
+    flex: none;
   }
 
   .xterm-host {
@@ -274,7 +214,7 @@
     flex-direction: column;
     flex: 1 1 auto;
     min-height: 220px;
-    padding: 8px;
+    padding: 14px 16px;
     overflow: hidden;
   }
 </style>

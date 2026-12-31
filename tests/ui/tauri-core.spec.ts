@@ -138,7 +138,9 @@ test.describe('Finto core Tauri (__TAURI_INTERNALS__) — copertura bloccanti 1�
     // Modalità Tauri reale -> nessun badge "Dati simulati"
     await expect(page.getByTestId('mock-scenario-trigger')).toHaveCount(0);
     // Il resto dell'app è pienamente usabile nonostante i comandi B2/B3 falliti!
-    await expect(page.getByTestId('library-counts')).toHaveText('1 profili · 1 avviabili');
+    await page.getByTestId('nav-library').click();
+    await expect(page.getByTestId('library-search-input')).toHaveAttribute('placeholder', 'Cerca fra 1 profili');
+    await expect(page.getByTestId('library-full-list').getByRole('heading', { name: /Pronti all’avvio/ })).toContainText('1');
 
     // Blocker 1: TUTTE le listen sono state chiamate PRIMA di qualsiasi invoke dati
     const readLog = () =>
@@ -163,7 +165,7 @@ test.describe('Finto core Tauri (__TAURI_INTERNALS__) — copertura bloccanti 1�
     // Blocker 2: AppError con message + detail + azione Riprova su start_model
     await page.getByTestId('nav-monitor').click();
     await page.getByRole('button', { name: 'Avvia' }).click();
-    const errBanner = page.getByTestId('global-error-banner');
+    const errBanner = page.getByTestId('toast-stack');
     await expect(errBanner).toBeVisible();
     await expect(errBanner).toContainText('Eseguibile basalt-serve.exe non trovato');
     await expect(errBanner).toContainText('C:\\basalt\\basalt-serve.exe');
@@ -384,8 +386,9 @@ test.describe('Finto core Tauri (__TAURI_INTERNALS__) — copertura bloccanti 1�
     await page.goto('/');
 
     // Blocker 4: riconosciuto come motore esterno anche con modelId: 'pico' (!owned)
-    await expect(page.getByTestId('external-readonly-banner')).toBeVisible();
-    await expect(page.getByTestId('detach-external-btn')).toBeVisible();
+    await expect(page.getByTestId('external-note')).toContainText('sola lettura');
+    await expect(page.getByRole('button', { name: 'Scollega il motore esterno senza chiuderlo' })).toBeVisible();
+    await expect(page.locator('.tb .stop')).toHaveCount(0);
     // Nessun pulsante "Ferma" diretto né in header né in libreria
     await expect(page.getByRole('button', { name: 'Ferma', exact: true })).toHaveCount(0);
 
@@ -400,6 +403,7 @@ test.describe('Finto core Tauri (__TAURI_INTERNALS__) — copertura bloccanti 1�
     );
     expect(beforeOpen).toBe(0);
 
+    await page.keyboard.press('Control+i');
     await page.getByTestId('dock-tab-engine').click();
     await expect(page.getByTestId('expert-map-section')).toBeVisible();
     const afterOpen = await page.evaluate(
@@ -408,7 +412,7 @@ test.describe('Finto core Tauri (__TAURI_INTERNALS__) — copertura bloccanti 1�
     expect(afterOpen).toBe(1);
 
     // Chiudi e riapri subito la vista Motore entro < 5s -> NON richiama get_expert_map!
-    await page.getByRole('tab', { name: /Richieste recenti/ }).click();
+    await page.getByRole('tab', { name: 'Richieste' }).click();
     await page.getByTestId('dock-tab-engine').click();
     await expect(page.getByTestId('expert-map-section')).toBeVisible();
     const afterQuickReopen = await page.evaluate(
@@ -423,9 +427,11 @@ test.describe('Finto core Tauri (__TAURI_INTERNALS__) — copertura bloccanti 1�
     expect(fullText).not.toContain('127.0.0.1:8080');
     expect(fullText).not.toContain('0% allocata');
     expect(fullText).not.toContain('0 in coda');
-    await expect(page.getByTestId('derived-tag-decodeTps')).toBeVisible();
-    await expect(page.getByTestId('derived-tag-ttftMs')).toBeVisible();
-    await expect(page.getByTestId('derived-tag-draftAcceptance')).toBeVisible();
+    const stage = page.locator('section.stage');
+    const facts = page.getByRole('region', { name: 'Metriche di inferenza dal vivo' }).locator('dl > div');
+    await expect(stage.getByText('calcolato').first()).toBeVisible();
+    await expect(facts.filter({ hasText: 'Primo token' }).getByText('calcolato')).toBeVisible();
+    await expect(page.locator('main').locator('dl > div').filter({ hasText: /accettazione|bozza|draft/i }).getByText('calcolato')).toBeVisible();
 
     // Blocker 3: stati distinti tramite eventi Tauri live
     // 3a: ready + activity: 'idle' -> "Pronto in attesa" (NON "Nessun motore in esecuzione")

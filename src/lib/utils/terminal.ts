@@ -30,33 +30,35 @@ export function encodeBytesToBase64(input: Uint8Array | string): string {
 /** Deriva i colori del terminale xterm.js dal tema attivo, rispettando polarità e contrasto. */
 export function buildXtermTheme(theme: ResolvedTheme): ITheme {
   const isDark = theme.polarity === 'dark';
-  const bg = theme.chamberHex;
-  const fg = theme.inkPrimary;
-  const cursor = theme.accentDecode;
-  const selectionBg = isDark ? mixHex(theme.accentDecode, bg, 0.65) : mixHex(theme.accentDecode, bg, 0.72);
+  const vars = theme.cssVars;
+  const fg = vars['--ink'];
+  const blue = vars['--vram'];
+  const selectionBg = isDark
+    ? mixHex(theme.surface2Hex, '#FFFFFF', 0.14)
+    : mixHex(theme.surface2Hex, '#09090B', 0.12);
 
   return {
-    background: bg,
+    background: vars['--m-log'],
     foreground: fg,
-    cursor,
+    cursor: blue,
     cursorAccent: theme.accentDecodeInk,
     selectionBackground: selectionBg,
     selectionForeground: fg,
-    black: isDark ? '#141312' : '#1E211F',
+    black: isDark ? '#111113' : '#18181B',
     red: theme.accentErr,
     green: theme.accentOk,
-    yellow: theme.accentDecode,
-    blue: theme.accentPrefill,
-    magenta: isDark ? '#D29BFF' : '#7B2CBF',
-    cyan: theme.accentPrefill,
-    white: isDark ? '#EAE4DA' : '#4A514C',
-    brightBlack: theme.inkMuted,
+    yellow: theme.accentWarn,
+    blue,
+    magenta: isDark ? '#C084FC' : '#7E22CE',
+    cyan: blue,
+    white: isDark ? '#E4E4E7' : '#52525B',
+    brightBlack: vars['--ink-2'],
     brightRed: theme.accentErrInk,
     brightGreen: theme.accentOk,
     brightYellow: theme.accentWarnInk,
-    brightBlue: theme.accentPrefill,
-    brightMagenta: isDark ? '#E2B8FF' : '#6A1FB0',
-    brightCyan: theme.accentPrefill,
-    brightWhite: isDark ? '#FFFFFF' : '#111211',
+    brightBlue: blue,
+    brightMagenta: isDark ? '#D8B4FE' : '#6B21A8',
+    brightCyan: blue,
+    brightWhite: isDark ? '#FAFAFA' : '#09090B',
   };
 }

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  applyThemeToDocument,
   contrastRatio,
   DEFAULT_THEME_PRESET,
   hexToRgb,
@@ -117,5 +118,72 @@ describe('Sistema Temi e Contrasto WCAG AA', () => {
     expect(resolvedPreset.isCustom).toBe(false);
     expect(resolvedPreset.id).toBe('carta-svizzera');
     expect(resolvedPreset.polarity).toBe('light');
+  });
+
+  it('mantiene decode distinto da errore e da pronto in tutti i preset e nei temi personalizzati', () => {
+    const rgbDist = (hexA: string, hexB: string) => {
+      const a = hexToRgb(hexA);
+      const b = hexToRgb(hexB);
+      return Math.hypot(a.r - b.r, a.g - b.g, a.b - b.b);
+    };
+
+    const resolvedAll = [
+      ...THEME_PRESETS.map((p) => resolvePresetTheme(p.id)),
+      resolveCustomTheme({ from: '#000000', to: '#FFFFFF', angleDeg: 135 }),
+      resolveCustomTheme({ from: '#808080', to: '#808080', angleDeg: 90 }),
+      resolveCustomTheme({ from: '#0E3525', to: '#08120E', angleDeg: 148 }),
+      resolveCustomTheme({ from: '#3F1426', to: '#13090E', angleDeg: 132 }),
+      resolveCustomTheme({ from: '#FF0000', to: '#0000FF', angleDeg: 180 }),
+      resolveCustomTheme({ from: '#00FF00', to: '#004400', angleDeg: 120 }),
+    ];
+
+    for (const theme of resolvedAll) {
+      expect(theme.accentDecode, `${theme.id}: decode != err`).not.toBe(theme.accentErr);
+      expect(theme.accentDecode, `${theme.id}: decode != ok`).not.toBe(theme.accentOk);
+      expect(theme.accentOk, `${theme.id}: ok != err`).not.toBe(theme.accentErr);
+      expect(rgbDist(theme.accentDecode, theme.accentErr), `${theme.id}: distanza decode/err`).toBeGreaterThanOrEqual(45);
+      expect(rgbDist(theme.accentDecode, theme.accentOk), `${theme.id}: distanza decode/ok`).toBeGreaterThanOrEqual(45);
+    }
+  });
+
+  const PROTOTYPE_TOKENS = [
+    'from', 'to', 'canvas', 'ink', 'on-ink', 'ink-2', 'ink-3', 'm-side', 'm-panel', 'm-raised', 'm-now',
+    'm-log', 'm-bar', 'm-pop', 'scrim', 'line', 'line-2', 'hover', 'fill-0', 'fill', 'fill-2', 'fill-3',
+    'thumb', 'shadow', 'vram', 'ram', 'ssd', 'ok', 'ok-fill', 'warn', 'err', 'err-fill', 'focus', 'chev',
+  ];
+
+  it('emette tutti i token del prototipo, gli alias legacy e colori sorgente fissi per polarità', () => {
+    for (const preset of THEME_PRESETS) {
+      const theme = resolvePresetTheme(preset.id);
+      const v = theme.cssVars;
+      for (const token of PROTOTYPE_TOKENS) expect(v[`--${token}`], `${preset.id} --${token}`).toBeTruthy();
+      const light = theme.polarity === 'light';
+      expect(theme.polarity).toBe(preset.polarity);
+      expect(v['--vram']).toBe(light ? '#2F6BF0' : '#5C94FF');
+      expect(v['--ram']).toBe(light ? '#A637BD' : '#C865DC');
+      expect(v['--ssd']).toBe(light ? '#C96A0A' : '#E8953A');
+      expect(v['--accent-decode']).toBe(v['--vram']);
+      expect(v['--accent-prefill']).toBe(v['--ram']);
+      expect(v['--accent-ok']).toBe(v['--ok']);
+      expect(new Set(['--vram', '--ram', '--ssd', '--ok', '--err'].map((k) => v[k])).size).toBe(5);
+      for (const k of ['--ink-2', '--ok', '--warn', '--err']) {
+        const bgs = [...sampleGradient(theme.from, theme.to, 5), v['--m-side'], v['--m-panel'], v['--m-raised']];
+        expect(minContrastAgainstSamples(v[k], bgs), `${preset.id} ${k}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
+  it('applica variabili, colorScheme e movimento ridotto al documento', () => {
+    const props: Record<string, string> = {};
+    const root = {
+      dataset: {} as Record<string, string>,
+      style: { colorScheme: '', setProperty: (k: string, value: string) => (props[k] = value) },
+    };
+    const theme = resolvePresetTheme('carta-svizzera');
+    applyThemeToDocument(theme, { documentElement: root } as unknown as Document, { reducedMotion: true });
+    expect(props).toEqual(theme.cssVars);
+    expect(root.style.colorScheme).toBe('light');
+    expect(root.dataset.moto).toBe('reduced');
+    expect(root.dataset.reducedMotion).toBe('true');
   });
 });

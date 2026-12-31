@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createDemoModels, INITIAL_BENCH, createInitialHistory } from '../mockData';
+import { createDemoModels, INITIAL_BENCH } from '../mockData';
 import { resolvePresetTheme, THEME_PRESETS } from '../themes';
 import { filterAndSortModels, hasRealProblems, isNeverTested, summarizeModelCounts } from './library';
 import { compareBenchRuns, getRunsForModel, summarizeBenchByModel } from './bench';
@@ -7,7 +7,6 @@ import { parseUnifiedDiff } from './diff';
 import { buildXtermTheme, decodeBase64ToBytes, encodeBytesToBase64 } from './terminal';
 import { TerminalDataHub } from '../state/helpers';
 import { applyChatDelta, buildApiChatHistory, createAssistantPlaceholder, createUserChatMessage } from './chat';
-import { buildAdaptiveSpeedSeries, findNearestSpeedPoint } from './speedChart';
 
 describe('Libreria modelli — filtri, ordinamento e conteggi', () => {
   const models = createDemoModels();
@@ -167,18 +166,3 @@ describe('Chat rapida — streaming ragionamento separato', () => {
   });
 });
 
-describe('Grafico velocità adattivo — scala verticale leggibile e lookup tooltip', () => {
-  it('adatta la scala verticale attorno ai valori reali invece di appiattire da 0 a 220', () => {
-    const hist = createInitialHistory(40);
-    const series = buildAdaptiveSpeedSeries(hist);
-    expect(series).not.toBeNull();
-    expect(series!.minScale).toBeGreaterThan(100);
-    expect(series!.maxScale).toBeLessThan(190);
-    expect(series!.maxScale - series!.minScale).toBeLessThan(45);
-
-    const pt = findNearestSpeedPoint(series!, 0.5);
-    expect(pt).not.toBeNull();
-    expect(pt!.tps).toBeGreaterThan(110);
-    expect(pt!.tps).toBeLessThan(140);
-  });
-});

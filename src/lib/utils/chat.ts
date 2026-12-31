@@ -68,6 +68,11 @@ export function applyChatDelta(
       ...m,
       reasoning: nextReasoning,
       content: nextContent,
+      // Quando inizia il testo il ragionamento si richiude; poi resta il comando manuale
+      reasoningOpen:
+        !delta.reasoning && delta.text.length > 0 && m.content.length === 0
+          ? false
+          : m.reasoningOpen,
       streaming: !delta.done,
       error: delta.error ?? m.error,
     };
@@ -82,7 +87,7 @@ export function applyChatDelta(
         reasoning: delta.reasoning ? delta.text : '',
         streaming: !delta.done,
         error: delta.error,
-        reasoningOpen: true,
+        reasoningOpen: delta.reasoning || delta.text.length === 0,
         at: new Date().toISOString(),
         modelName: null,
       },

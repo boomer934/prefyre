@@ -42,8 +42,13 @@ function diffVal(from: number | null, to: number | null): number | null {
  * Le prove di un testo precedente (o senza versione) restano nello storico.
  */
 export function comparableRuns(results: readonly BenchResult[]): BenchResult[] {
+  return results.filter((r) => isComparableRun(r, results));
+}
+
+/** false: prova con un testo precedente, da mostrare solo nello storico. */
+export function isComparableRun(run: BenchResult, results: readonly BenchResult[]): boolean {
   const current = Math.max(...results.map((r) => r.promptVersion ?? -Infinity));
-  return results.filter((r) => r.promptVersion === current);
+  return run.promptVersion === current;
 }
 
 export function summarizeBenchByModel(results: readonly BenchResult[]): ModelBenchSummary[] {

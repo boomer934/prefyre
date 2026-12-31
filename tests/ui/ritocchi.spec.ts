@@ -34,20 +34,18 @@ const session = {
   alive: true,
 };
 
-test('1: con un terminale aperto le schede stanno in una riga e il terminale ha almeno 420 px', async ({ page }) => {
+test('1: con un terminale aperto i cinque harness restano in elenco e il terminale ha almeno 420 px', async ({ page }) => {
   await installFakeCore(page, { responses: { list_harnesses: fiveHarnesses, list_terminals: [session] } });
   await page.goto('/?view=harnesses');
   await expect(page.getByTestId('xterm-pane')).toBeVisible();
-  const tops = await page
-    .locator('.harness-card')
-    .evaluateAll((cards) => cards.map((c) => Math.round(c.getBoundingClientRect().top)));
-  expect(tops).toHaveLength(5);
-  expect(new Set(tops).size).toBe(1);
+  const cards = page.locator('[data-testid^="harness-card-"]');
+  await expect(cards).toHaveCount(5);
+  for (const card of await cards.all()) await expect(card).toBeInViewport({ ratio: 1 });
   const term = (await page.getByTestId('xterm-pane').boundingBox())!;
   expect(term.height).toBeGreaterThanOrEqual(420);
   expect(term.y + term.height).toBeLessThanOrEqual(800);
-  const hintSize = await page.getByTestId('harness-model-hint').evaluate((el) => getComputedStyle(el).fontSize);
-  expect(hintSize).toBe('12.5px');
+  const subSize = await cards.first().locator('.sub').evaluate((el) => getComputedStyle(el).fontSize);
+  expect(subSize).toBe('12.5px');
   await page.screenshot({ path: 'test-results/ritocchi/1-harness.png' });
 });
 
@@ -59,7 +57,7 @@ test('1: la scheda di un terminale terminato si chiude anche se il core non lo c
   await page.goto('/?view=harnesses');
   await expect(page.getByTestId('xterm-pane')).toBeVisible();
   await emitEvent(page, 'terminal://exit', { id: 't-1', exitCode: 0 });
-  await page.getByRole('button', { name: 'Chiudi terminale claude-code' }).click();
+  await page.getByRole('button', { name: /^Chiudi terminale / }).click();
   await expect(page.getByTestId('confirm-modal')).toHaveCount(0);
   await expect(page.getByTestId('xterm-pane')).toHaveCount(0);
   expect(await fakeCalls(page, 'terminal_close')).toHaveLength(1);
@@ -112,8 +110,12 @@ test('2: i nomi lunghi si leggono fino in fondo, con il nome completo al passagg
   });
   await page.goto('/');
   for (const where of ['monitor', 'library'] as const) {
-    if (where === 'library') await page.getByTestId('nav-library').click();
-    const list = page.getByTestId(where === 'monitor' ? 'startable-models-list' : 'library-full-list');
+    if (where === 'monitor') await page.locator('#b-now').click();
+    else {
+      await page.keyboard.press('Escape');
+      await page.getByTestId('nav-library').click();
+    }
+    const list = page.getByTestId(where === 'monitor' ? 'model-switcher-popover' : 'library-full-list');
     for (const name of longNames) {
       const el = list.getByTitle(name, { exact: true });
       await expect(el).toHaveText(name);
@@ -127,15 +129,18 @@ test('3: a motore fermo le metriche dicono che non gira nessun motore', async ({
   await installFakeCore(page);
   await page.goto('/');
   const metrics = page.getByRole('region', { name: 'Metriche di inferenza dal vivo' });
-  await expect(metrics.getByText('Nessun motore in esecuzione', { exact: true })).toHaveCount(4);
+  // a motore fermo non ci sono metriche dal vivo: lo dice il titolo, senza incolpare il motore
+  await expect(page.getByTestId('active-model-title')).toHaveText('Nessun modello acceso');
+  await expect(metrics).toHaveCount(0);
   await expect(page.locator('body')).not.toContainText('Non disponibile da questo motore');
+  await page.keyboard.press('Control+i');
   await page.getByTestId('dock-tab-engine').click();
-  await expect(page.getByTestId('engine-details-pane')).toContainText('Nessun motore in esecuzione');
+  await expect(page.getByTestId('inspector-pane')).toContainText('Nessun motore in esecuzione');
 
   await emitEvent(page, 'run://state', readyState('alfa'));
   await emitEvent(page, 'telemetry://tick', tick({ inference: inference() }));
   await expect(metrics).toContainText('Non disponibile da questo motore');
-  await expect(metrics).not.toContainText('Nessun motore in esecuzione');
+  await expect(page.locator('body')).not.toContainText('Nessun motore in esecuzione');
 });
 
 test('4: la prova di velocità mancante dipende dal record, non dal mai avviato', async ({ page }) => {
@@ -146,13 +151,15 @@ test('4: la prova di velocità mancante dipende dal record, non dal mai avviato'
   // già avviato (nessun never-tested) ma senza record
   const started = model('avviato', 'Avviato 7B', {}, 9102);
   await installFakeCore(page, { responses: { list_models: [used, started] } });
-  await page.goto('/');
-  await expect(page.getByTestId('never-tested-note')).toHaveText(Array(2).fill('Nessuna prova di velocità'));
-  await page.getByTestId('nav-library').click();
+  await page.goto('/?view=library');
   const list = page.getByTestId('library-full-list');
-  await expect(list.getByText('Nessuna prova di velocità')).toHaveCount(2);
+  const detail = page.getByTestId('library-detail-pane');
+  for (const name of ['Usato 7B', 'Avviato 7B']) {
+    await list.getByRole('button', { name: new RegExp(name) }).last().click();
+    await expect(detail).toContainText('Nessuna prova');
+  }
   await list.getByRole('button', { name: /Usato 7B/ }).last().click();
-  await expect(page.getByTestId('library-detail-pane')).toContainText('Mai avviato da Prefyre');
+  await expect(detail).toContainText('Mai avviato da Prefyre');
   await expect(page.locator('body')).not.toContainText('Mai provato');
 });
 
@@ -165,11 +172,14 @@ const mixed = [
 test('5: la Libreria si apre sul primo modello avviabile, poi vale la scelta dell’utente', async ({ page }) => {
   await installFakeCore(page, { responses: { list_models: mixed } });
   await page.goto('/?view=library');
-  const title = page.getByTestId('library-detail-pane').getByRole('heading', { level: 2 });
+  const title = page.getByTestId('library-detail-pane').getByRole('heading', { level: 1 });
   await expect(title).toHaveText('Bbb primo');
-  await page.getByTestId('library-sort-select').selectOption('name');
+  await page.getByRole('button', { name: 'Motore e ordine' }).click();
+  await page.getByRole('menuitemradio', { name: /Nome/ }).click();
+  await page.keyboard.press('Escape');
   await expect(title).toHaveText('Bbb primo');
 
+  await page.getByRole('button', { name: 'Mostra', exact: true }).click(); // gruppo dei bloccati, richiuso
   await page.getByTestId('library-full-list').getByRole('button', { name: /Aaa bloccato/ }).last().click();
   await expect(title).toHaveText('Aaa bloccato');
   await page.getByTestId('nav-monitor').click();
@@ -180,7 +190,7 @@ test('5: la Libreria si apre sul primo modello avviabile, poi vale la scelta del
 test('5: con un modello attivo la Libreria si apre su quello', async ({ page }) => {
   await installFakeCore(page, { responses: { list_models: mixed, get_run_state: readyState('secondo') } });
   await page.goto('/?view=library');
-  const title = page.getByTestId('library-detail-pane').getByRole('heading', { level: 2 });
+  const title = page.getByTestId('library-detail-pane').getByRole('heading', { level: 1 });
   await expect(title).toHaveText('Ccc secondo');
   // fermato il modello, il dettaglio resta dov'era
   await emitEvent(page, 'run://state', { state: 'idle' });
@@ -192,10 +202,10 @@ test('6: senza prove non c’è un menu vuoto, ma cosa fare', async ({ page }) =
   await installFakeCore(page);
   await page.goto('/?view=bench');
   await expect(page.getByTestId('bench-compare-select')).toHaveCount(0);
-  await expect(page.getByTestId('bench-same-model')).toContainText('scegli un modello in alto, premi “Avvia prova”');
+  await expect(page.getByTestId('bench-view')).toContainText('Nessuna prova registrata: premi “Avvia prova” per iniziare.');
 });
 
-test('7: l’avviso sta in alto al centro e non copre comandi né testo in nessuna vista', async ({ page }) => {
+test('7: l’avviso sta in basso a destra e non copre comandi in nessuna vista', async ({ page }) => {
   await installFakeCore(page, {
     responses: {
       list_models: longNames.map((n, i) => model(`q${i}`, n, {}, 9101 + i)),
@@ -205,56 +215,54 @@ test('7: l’avviso sta in alto al centro e non copre comandi né testo in nessu
     },
   });
   await page.goto('/');
-  const lane = page.getByTestId('toast-lane');
   for (const view of ['monitor', 'library', 'harnesses', 'bench', 'chat', 'settings']) {
     await page.getByTestId(`nav-${view}`).click();
     const term = view === 'harnesses' ? page.getByTestId('xterm-pane') : null;
     const before = term ? (await term.boundingBox())!.height : null;
     await emitEvent(page, 'run://state', { state: 'starting', modelId: 'q0', phase: 'Avvio', progress: null, startedAt: '2026-12-29T15:00:00Z', pid: 4242, port: 9101 });
     await emitEvent(page, 'run://state', readyState('q0'));
-    const toast = page.locator('.toast-item').first();
+    const toast = page.locator('.toast').first();
     await expect(toast).toContainText('Modello pronto');
     // il caso peggiore: un avviso lungo, alla larghezza massima
     await toast.locator('strong').evaluate((el) => (el.textContent += ' con un testo lungo abbastanza da riempire tutta la larghezza'));
-    const covered = await toast.evaluate((el) => {
+    // ingresso a molla: si misura a movimento finito
+    await toast.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+    await page.waitForTimeout(450);
+    const overlaps = await toast.evaluate((el) => {
       const t = el.getBoundingClientRect();
+      // ciò che una zona scorrevole ha già tagliato fuori non è coperto: si vede scorrendo
+      const covers = (r: DOMRect, from: Element | null) => {
+        let { left, right, top, bottom } = r;
+        for (let a = from; a && a !== document.body; a = a.parentElement) {
+          if (getComputedStyle(a).overflowY === 'visible') continue;
+          const c = a.getBoundingClientRect();
+          left = Math.max(left, c.left);
+          right = Math.min(right, c.right);
+          top = Math.max(top, c.top);
+          bottom = Math.min(bottom, c.bottom);
+        }
+        return right > left && bottom > top && left < t.right && right > t.left && top < t.bottom && bottom > t.top;
+      };
       const hits: string[] = [];
+      // un avviso normale galleggia per pochi secondi: può passare sul testo, mai sui comandi
       for (const c of document.querySelectorAll('button, select, input, textarea, a[href], [role="tab"], [role="listbox"]')) {
         if (el.contains(c)) continue;
         const r = c.getBoundingClientRect();
-        if (r.width > 0 && r.left < t.right && r.right > t.left && r.top < t.bottom && r.bottom > t.top) {
-          hits.push(c.textContent?.trim() || c.getAttribute('aria-label') || c.tagName);
-        }
-      }
-      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-      let node: Node | null;
-      while ((node = walker.nextNode())) {
-        if (!node.textContent?.trim()) continue;
-        if (el.contains(node)) continue;
-        const parent = node.parentElement;
-        if (!parent) continue;
-        const st = getComputedStyle(parent);
-        if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) continue;
-        const range = document.createRange();
-        range.selectNodeContents(node);
-        for (const r of range.getClientRects()) {
-          if (r.width > 0 && r.height > 0 && r.left < t.right && r.right > t.left && r.top < t.bottom && r.bottom > t.top) {
-            hits.push(`text:${node.textContent.trim().slice(0, 40)}`);
-          }
-        }
+        if (r.width > 0 && covers(r, c.parentElement)) hits.push(`comando: ${c.getAttribute('aria-label') ?? c.textContent?.trim()}`);
       }
       return hits;
     });
-    expect(covered, view).toEqual([]);
+    expect(overlaps, view).toEqual([]);
+    // in basso a destra; se lì c'è un comando sale, ma resta allineato a destra
     const box = (await toast.boundingBox())!;
-    const laneBox = (await lane.boundingBox())!;
-    expect(box.width).toBeLessThanOrEqual(520);
-    expect(Math.abs(box.x + box.width / 2 - (laneBox.x + laneBox.width / 2))).toBeLessThan(2);
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.width).toBeLessThanOrEqual(420);
+    expect(1280 - (box.x + box.width)).toBeCloseTo(16, 0);
     expect(await page.getByTestId('toast-stack').evaluate((el) => getComputedStyle(el).pointerEvents)).toBe('none');
     if (term) expect((await term.boundingBox())!.height).toBeCloseTo(before!, 1);
     await page.screenshot({ path: `test-results/ritocchi/7-${view}.png` });
     await toast.getByRole('button', { name: 'Chiudi notifica' }).click();
-    await expect(page.locator('.toast-item')).toHaveCount(0);
+    await expect(page.locator('.toast')).toHaveCount(0);
   }
 });
 
@@ -266,15 +274,14 @@ test('8: con numeri grandi la legenda della mappa resta intera, voce per voce', 
     },
   });
   await page.goto('/');
+  await page.keyboard.press('Control+i');
   await page.getByTestId('dock-tab-engine').click();
-  const section = page.getByTestId('expert-map-section');
-  await expect(section).toContainText('Senza dato 9664');
-  const heights = await section
-    .locator('.leg-item, .stat-nowrap')
-    .evaluateAll((els) => els.map((e) => e.getClientRects().length));
-  expect(heights.length).toBeGreaterThanOrEqual(8);
-  expect(heights.every((n) => n === 1)).toBe(true);
-  await section.screenshot({ path: 'test-results/ritocchi/8-legenda.png' });
+  const panel = page.getByTestId('inspector-pane');
+  const legend = panel.getByText('Senza dato 9664');
+  await expect(legend).toContainText('VRAM 576 · RAM 0 · SSD 0');
+  // il riepilogo va a capo dentro il pannello, senza uscirne
+  expect(await legend.evaluate((e) => e.scrollWidth <= e.clientWidth + 1)).toBe(true);
+  await panel.screenshot({ path: 'test-results/ritocchi/8-legenda.png' });
 });
 
 test('9: la mappa conta celle, non singoli esperti', async ({ page }) => {
@@ -285,14 +292,15 @@ test('9: la mappa conta celle, non singoli esperti', async ({ page }) => {
     },
   });
   await page.goto('/');
+  await page.keyboard.press('Control+i');
   await page.getByTestId('dock-tab-engine').click();
-  const section = page.getByTestId('expert-map-section');
-  await expect(section.getByRole('heading')).toHaveText('Mappa degli esperti (576 celle)');
-  await expect(section).toContainText('Ogni cella è una parte dei pesi del modello.');
-  await expect(section).toContainText('Celle: VRAM 0 · RAM 576 · SSD 0');
-  await section.getByRole('listbox').focus();
+  const panel = page.getByTestId('inspector-pane');
+  const map = page.getByTestId('expert-map-section');
+  await expect(map).toHaveAccessibleName(/^576 parti dei pesi: 0 in VRAM, 576 in RAM, 0 su SSD/);
+  await expect(panel).toContainText('VRAM 0 · RAM 576 · SSD 0');
+  await map.focus();
   await page.keyboard.press('End');
-  await expect(section.locator('.hover-readout')).toContainText('Cella 575: una parte dei pesi del modello · RAM · 3 instradamenti');
+  await expect(panel).toContainText('Parte 575: RAM, usata 3 volte');
 });
 
 const bench = (id: string, decodeTps: number, promptVersion: number | null) => ({
@@ -317,8 +325,9 @@ test('10: le prove col testo precedente restano visibili ma non si confrontano',
   await expect(page.getByTestId('bench-cross-model')).toContainText('1 prova');
   await expect(page.getByTestId('bench-cross-model')).not.toContainText('95,0');
   await expect(page.getByTestId('bench-same-model')).toContainText('Servono almeno 2 prove');
-  const history = page.getByRole('region', { name: 'Storico prove' });
-  await expect(history.getByText('Testo di prova precedente, non confrontabile')).toHaveCount(2);
+  const history = page.locator('table');
+  await expect(history.locator('tbody tr.dim')).toHaveCount(2);
+  await expect(page.getByText('Le prove con un testo precedente non entrano nel confronto.')).toBeVisible();
   await expect(history).toContainText('95,0');
 });
 
@@ -346,11 +355,10 @@ test('10: nelle richieste recenti i campi calcolati sono segnati', async ({ page
     },
   });
   await page.goto('/');
-  await page.locator('#dock-tab-requests').click();
-  const cells = page.locator('.req-table tbody td');
-  await expect(cells.nth(5)).toContainText('Calcolato');
-  await expect(cells.nth(6)).toContainText('Calcolato');
-  await expect(page.locator('.req-table').getByText('Calcolato')).toHaveCount(2);
+  await page.keyboard.press('Control+i');
+  await page.getByTestId('dock-tab-requests').click();
+  const panel = page.getByTestId('inspector-pane');
+  await expect(panel.getByText('calcolato', { exact: true })).toHaveCount(2);
 });
 
 for (const [width, height] of [
@@ -363,10 +371,10 @@ for (const [width, height] of [
   test(`11 (${width}x${height}): metriche e fascia hardware senza testi tagliati o sovrapposti`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await page.goto('/');
-    await expect(page.locator('.sec-denom')).toBeVisible();
-    await expect(page.locator('.hw-val').first()).toBeVisible();
+    await expect(page.locator('.facts')).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Stato hardware' })).toBeVisible();
     // ogni testo sta dentro la propria colonna e nessuna etichetta è accorciata
-    const fuori = await page.locator('.sec-metric, .hw-col').evaluateAll((columns) =>
+    const fuori = await page.locator('.facts > div, .pc li').evaluateAll((columns) =>
       columns.flatMap((column) => {
         const limit = column.getBoundingClientRect().right - parseFloat(getComputedStyle(column).paddingRight);
         const walker = document.createTreeWalker(column, NodeFilter.SHOW_TEXT);
@@ -377,8 +385,8 @@ for (const [width, height] of [
           range.selectNodeContents(node);
           if (range.getBoundingClientRect().right > limit + 1) bad.push(node.textContent.trim());
         }
-        for (const label of column.querySelectorAll('.hw-lbl')) {
-          if (label.scrollWidth > label.clientWidth) bad.push(`tagliata: ${label.textContent}`);
+        for (const label of column.querySelectorAll<HTMLElement>('dt, b')) {
+          if (label.scrollWidth > label.clientWidth + 1 && label.clientWidth > 0) bad.push(`tagliata: ${label.textContent}`);
         }
         return bad;
       }),

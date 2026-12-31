@@ -151,6 +151,7 @@ export async function installFakeCore(page: Page, options: FakeCoreOptions = {})
 
     win.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
     win.__TAURI_INTERNALS__ = {
+      metadata: { currentWindow: { label: 'main' }, currentWebview: { windowLabel: 'main', label: 'main' } },
       transformCallback(fn: (payload: unknown) => void) {
         const id = nextCbId++;
         callbacks.set(id, fn);

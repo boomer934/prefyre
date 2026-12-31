@@ -15,12 +15,14 @@
       {
         "label": "main",
         "title": "Prefyre",
-        "width": 1280,
-        "height": 800,
+        "width": 1440,
+        "height": 900,
         "minWidth": 1024,
         "minHeight": 680,
         "visible": false,
-        "backgroundColor": "#171513"
+        "backgroundColor": "#09090B",
+        "decorations": false,
+        "resizable": true
       }
     ],
     "security": {

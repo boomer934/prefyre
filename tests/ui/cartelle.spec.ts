@@ -68,18 +68,11 @@ async function chooseAndContinue(page: Page, harnessId: string): Promise<void> {
 for (const h of harnesses) {
   test(`cartella sparita: ${h.id} chiede la cartella e continua`, async ({ page }) => {
     await open(page);
+    await page.getByTestId(`harness-card-${h.id}`).click();
     await page.getByTestId(`open-harness-${h.id}`).click();
     await chooseAndContinue(page, h.id);
   });
 }
-
-test('cartella sparita dalla barra laterale', async ({ page }) => {
-  // la barra laterale mostra gli harness solo su finestre larghe
-  await page.setViewportSize({ width: 1600, height: 1000 });
-  await open(page, '/');
-  await page.locator('.rail-harnesses').getByRole('button', { name: /claude-code/ }).click();
-  await chooseAndContinue(page, 'claude-code');
-});
 
 test('cartella sparita dal Monitoraggio', async ({ page }) => {
   const model = { id: 'alfa', name: 'Alfa 4B', endpoint: { anthropic: true, port: 9101 }, settings: {} };
@@ -95,7 +88,8 @@ test('cartella sparita dal Monitoraggio', async ({ page }) => {
     deferred: ['open_harness', 'pick_folder'],
   });
   await page.goto('/');
-  await page.getByRole('button', { name: /Claude Code/ }).filter({ hasText: /Apri|Claude/ }).first().click();
+  // dal Monitoraggio "Apri in" avvia subito l'harness con il modello acceso
+  await page.getByRole('button', { name: 'Apri in Claude Code' }).click();
   await chooseAndContinue(page, 'claude-code');
 });
 
@@ -104,11 +98,13 @@ test('cartella sparita da Ctrl+K', async ({ page }) => {
   await page.keyboard.press('Control+k');
   await page.keyboard.type('claude-code');
   await page.keyboard.press('Enter');
+  // la tavolozza avvia direttamente l'harness scelto
   await chooseAndContinue(page, 'claude-code');
 });
 
 test('annullando la scelta non resta un errore', async ({ page }) => {
   await open(page);
+  await page.getByTestId('harness-card-opencode').click();
   await page.getByTestId('open-harness-opencode').click();
   await expect.poll(() => pendingCount(page, 'open_harness')).toBe(1);
   await rejectCall(page, 'open_harness', missing);
@@ -131,7 +127,10 @@ test('una lettura lenta non cambia la cartella appena scelta o scritta', async (
   await resolveCall(page, 'get_settings', both, 0);
   await expect(input).toHaveValue('D:\\Uno');
   for (const edit of [
-    () => page.getByRole('button', { name: 'D:\\Due' }).click(),
+    async () => {
+      await page.getByRole('button', { name: 'Cartelle recenti' }).click();
+      await page.getByRole('menuitemradio', { name: 'D:\\Due' }).or(page.getByRole('menuitem', { name: 'D:\\Due' })).click();
+    },
     () => input.fill(''),
   ]) {
     await page.getByTestId('nav-monitor').click();
@@ -141,7 +140,9 @@ test('una lettura lenta non cambia la cartella appena scelta o scritta', async (
     const chosen = await input.inputValue();
     // nel frattempo la cartella scelta non è più fra le proposte
     await resolveCall(page, 'get_settings', { ...settings, recentFolders: ['D:\\Tre'] });
-    await expect(page.getByRole('button', { name: 'D:\\Tre' })).toBeVisible();
+    await page.getByRole('button', { name: 'Cartelle recenti' }).click();
+    await expect(page.getByRole('menu')).toContainText('D:\\Tre');
+    await page.keyboard.press('Escape');
     await expect(input).toHaveValue(chosen);
   }
 });

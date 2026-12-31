@@ -29,11 +29,24 @@ const activeTraps: HTMLElement[] = [];
  * Le opzioni si passano come funzione: vengono lette al momento dell'evento, così un cambio di
  * callback non riavvia la trappola né sposta il focus.
  */
+/** Ultimo elemento che ha avuto il fuoco: a chi tornare quando si chiude un foglio. */
+let lastFocused: HTMLElement | null = null;
+if (typeof document !== 'undefined') {
+  document.addEventListener('focusin', (ev) => {
+    const target = ev.target as HTMLElement;
+    if (!target.closest('[aria-modal="true"], .caption')) lastFocused = target;
+  });
+}
+
 export function focusTrap(getOptions: () => FocusTrapOptions = () => ({})): Attachment<HTMLElement> {
   return (node) => {
     const opts = (): FocusTrapOptions => untrack(getOptions);
-    const previouslyFocused =
+    // il contenuto dietro può essere già `inert` e aver perso il fuoco: vale l'ultimo comando che l'ha avuto
+    const active =
       typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
+    // i comandi della finestra (`.caption`) non sono un posto a cui tornare
+    const previouslyFocused =
+      active && active !== document.body && !active.closest('.caption') ? active : lastFocused;
 
     activeTraps.push(node);
 
@@ -98,9 +111,16 @@ export function focusTrap(getOptions: () => FocusTrapOptions = () => ({})): Atta
       document.removeEventListener('keydown', handleKeyDown);
       const idx = activeTraps.lastIndexOf(node);
       if (idx >= 0) activeTraps.splice(idx, 1);
-      if (previouslyFocused && typeof previouslyFocused.focus === 'function' && previouslyFocused.isConnected) {
-        previouslyFocused.focus();
-      }
+      // dopo l'aggiornamento della pagina: prima va tolto `inert` da ciò che sta dietro
+      queueMicrotask(() => {
+        const topTrap = activeTraps[activeTraps.length - 1];
+        if (
+          previouslyFocused?.isConnected &&
+          (!topTrap || topTrap.contains(previouslyFocused))
+        ) {
+          previouslyFocused.focus();
+        }
+      });
     };
   };
 }

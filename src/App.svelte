@@ -1,13 +1,16 @@
 <script lang="ts">
+  import WindowControls from './lib/components/WindowControls.svelte';
   import { onMount } from 'svelte';
   import { APP_NAME } from './lib/brand';
   import { createAppState } from './lib/state/appState.svelte';
   import { createTerminalRegistry } from './lib/terminal/xtermRegistry';
   import SidebarRail from './lib/components/SidebarRail.svelte';
-  import ModelLibrary from './lib/components/ModelLibrary.svelte';
+  import TopToolbar from './lib/components/TopToolbar.svelte';
+  import ModelSwitcherPopover from './lib/components/ModelSwitcherPopover.svelte';
   import ThemePickerModal from './lib/components/ThemePickerModal.svelte';
   import CommandPalette from './lib/components/CommandPalette.svelte';
   import ExternalEngineModal from './lib/components/ExternalEngineModal.svelte';
+  import ConfirmModal from './lib/components/ConfirmModal.svelte';
   import ToastStack from './lib/components/ToastStack.svelte';
   import MonitorView from './lib/views/MonitorView.svelte';
   import LibraryView from './lib/views/LibraryView.svelte';
@@ -17,30 +20,30 @@
   import SettingsView from './lib/views/SettingsView.svelte';
 
   const store = createAppState();
-  let stageEl: HTMLElement | undefined = $state();
+  let shellEl: HTMLDivElement | undefined = $state();
 
   $effect(() => {
     store.applyThemeEffect();
   });
 
-  // Le istanze dei terminali stanno qui, sopra le schermate: cambiare vista non le distrugge
+  $effect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.dataset.moto = store.reducedMotion ? 'reduced' : '';
+      document.documentElement.dataset.reducedMotion = String(store.reducedMotion);
+    }
+  });
+
+  // Le istanze dei terminali restano qui, sopra le schermate: cambiare vista non le distrugge
   const terminalViews = createTerminalRegistry({
     attach: store.attachTerminal,
     write: (id, data) => void store.writeTerminal(id, data),
     resize: (id, cols, rows) => void store.resizeTerminal(id, cols, rows),
     theme: () => store.activeTheme,
   });
-  let shellEl: HTMLElement | undefined = $state();
+
   $effect(() => {
     const count = terminalViews.sync(store.terminals, store.activeTheme);
-    // numero di istanze vive, leggibile da fuori (test e diagnosi)
     if (shellEl) shellEl.dataset.terminalInstances = String(count);
-  });
-
-  // Resetta lo scroll in cima al cambio schermata
-  $effect(() => {
-    void store.activeView;
-    if (stageEl) stageEl.scrollTop = 0;
   });
 
   onMount(() => {
@@ -59,82 +62,76 @@
       : null,
   );
 
-  // con un dialogo aperto l'errore sta dentro il dialogo, non dietro il suo sfondo
-  const dialogOpen = $derived(store.externalModalOpen || store.themeModalOpen);
-
   const attachedExternalPid = $derived(
     store.runState.state === 'ready' && !store.runState.owned ? store.runState.pid : null,
   );
+
+  const anyModalOpen = $derived(
+    store.themeModalOpen || store.cmdOpen || store.externalModalOpen || store.quitConfirmOpen,
+  );
+
+  const quitMessage = $derived.by(() => {
+    const aliveTerminals = store.terminals.filter((t) => t.alive).length;
+    const items: string[] = [];
+    if (aliveTerminals > 0) {
+      items.push(aliveTerminals === 1 ? 'un harness aperto' : `${aliveTerminals} harness aperti`);
+    }
+    if (store.activeChatId !== null || store.benchProgress !== null) {
+      items.push('la risposta o la prova in corso');
+    }
+    if (items.length === 0) {
+      return 'Si ferma tutto ciò che Prefyre ha avviato.';
+    }
+    return `Uscendo si chiude: ${items.join(' e ')}.`;
+  });
+
+  function handleConfirmQuit(): void {
+    store.quitConfirmOpen = false;
+    store.pushToast({
+      tone: 'info',
+      title: 'Nel browser la finestra non si chiude da qui',
+      detail: 'Nell’app desktop la chiusura ferma harness, risposte e motori avviati da Prefyre.',
+    });
+  }
 </script>
 
-<div class={['shell', store.activeView !== 'monitor' && 'wide-stage']} data-view={store.activeView} bind:this={shellEl}>
+{#if anyModalOpen}
+  <!-- con un foglio aperto la finestra si trascina ancora dalla fascia in alto -->
+  <div class="drag-strip" data-tauri-drag-region></div>
+{/if}
+
+<div
+  class="app-shell"
+  data-side={store.sidebarCollapsed ? 'mini' : 'full'}
+  data-view={store.activeView}
+  inert={anyModalOpen ? true : undefined}
+  bind:this={shellEl}
+>
   <SidebarRail {store} />
 
-  <main class="stage-shell">
-    <div class="toast-lane" data-testid="toast-lane">
-      <ToastStack
-        toasts={store.toasts}
-        errorBanner={null}
-        onDismissToast={(id) => store.dismissToast(id)}
-        onDismissError={() => store.clearErrorBanner()}
-      />
-    </div>
+  <main class="main">
+    <TopToolbar {store} />
 
-    <div class="stage" bind:this={stageEl}>
-      <ToastStack
-        toasts={[]}
-        errorBanner={dialogOpen ? null : store.errorBanner}
-        onDismissToast={(id) => store.dismissToast(id)}
-        onDismissError={() => store.clearErrorBanner()}
-      />
-
-      {#key store.activeView}
-        <div class={['view-frame', store.reducedMotion && 'no-anim']}>
-          {#if store.activeView === 'monitor'}
-            <MonitorView {store} />
-          {:else if store.activeView === 'library'}
-            <LibraryView {store} />
-          {:else if store.activeView === 'harnesses'}
-            <HarnessesView {store} {terminalViews} />
-          {:else if store.activeView === 'bench'}
-            <BenchView {store} />
-          {:else if store.activeView === 'chat'}
-            <ChatView {store} />
-          {:else}
-            <SettingsView {store} />
-          {/if}
-        </div>
-      {/key}
-    </div>
+    {#if store.activeView === 'monitor'}
+      <MonitorView {store} />
+    {:else if store.activeView === 'library'}
+      <LibraryView {store} />
+    {:else if store.activeView === 'harnesses'}
+      <HarnessesView {store} {terminalViews} />
+    {:else if store.activeView === 'bench'}
+      <BenchView {store} />
+    {:else if store.activeView === 'chat'}
+      <ChatView {store} />
+    {:else}
+      <SettingsView {store} />
+    {/if}
   </main>
-
-  {#if store.activeView === 'monitor'}
-    <ModelLibrary
-      models={store.models}
-      runState={store.runState}
-      onStartModel={(id) => void store.startModel(id)}
-      onStopModel={() => void store.stopModel()}
-      onDetachExternal={() => void store.detachExternal()}
-      onToggleFavorite={(id, fav) => void store.toggleFavorite(id, fav)}
-      onInspectModel={(id) => {
-        store.inspectedModelId = id;
-        store.detailsOpen = true;
-      }}
-    />
-  {/if}
 </div>
 
-<ThemePickerModal
-  open={store.themeModalOpen}
-  themeSetting={store.settings.theme}
-  activeTheme={store.activeTheme}
-  reducedMotion={store.reducedMotion}
-  onSelectPreset={(id) => void store.selectPresetTheme(id)}
-  onApplyCustom={(c) => void store.applyCustomTheme(c)}
-  onClose={() => (store.themeModalOpen = false)}
-  errorBanner={store.errorBanner}
-  onDismissError={() => store.clearErrorBanner()}
-/>
+<!-- dopo l'app: non sono il primo controllo della pagina; fuori da `inert` -->
+<WindowControls {store} />
+
+<ModelSwitcherPopover {store} />
 
 <CommandPalette
   open={store.cmdOpen}
@@ -156,6 +153,17 @@
   onCopyEndpoint={() => void store.copyEndpoint()}
 />
 
+<ThemePickerModal
+  open={store.themeModalOpen}
+  themeSetting={store.settings.theme}
+  activeTheme={store.activeTheme}
+  onSelectPreset={(id) => void store.selectPresetTheme(id)}
+  onApplyCustom={(c) => void store.applyCustomTheme(c)}
+  onClose={() => (store.themeModalOpen = false)}
+  errorBanner={store.errorBanner}
+  onDismissError={() => store.clearErrorBanner()}
+/>
+
 <ExternalEngineModal
   open={store.externalModalOpen}
   engines={store.externalEngines}
@@ -169,96 +177,17 @@
   onDismissError={() => store.clearErrorBanner()}
 />
 
-<style>
-  .shell {
-    display: grid;
-    grid-template-columns: 226px minmax(0, 1fr) 432px;
-    height: 100vh;
-    width: 100vw;
-    overflow: hidden;
-    background: var(--bg-app);
-  }
+<ConfirmModal
+  open={store.quitConfirmOpen}
+  title="Uscire da Prefyre?"
+  message={quitMessage}
+  confirmLabel="Esci"
+  onConfirm={handleConfirmQuit}
+  onCancel={() => (store.quitConfirmOpen = false)}
+/>
 
-  .shell.wide-stage {
-    grid-template-columns: 226px minmax(0, 1fr);
-  }
-
-  .stage-shell {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-    height: 100vh;
-    overflow: hidden;
-  }
-
-  .toast-lane {
-    height: 38px;
-    flex-shrink: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 6px 30px 2px;
-    pointer-events: none;
-    /* sopra lo sfondo dei dialoghi (il più alto è 75) */
-    position: relative;
-    z-index: 80;
-  }
-
-  .stage {
-    display: flex;
-    flex-direction: column;
-    flex: 1 1 auto;
-    min-width: 0;
-    min-height: 0;
-    overflow-y: auto;
-    padding: 4px 30px 18px;
-    gap: 16px;
-  }
-
-  .view-frame {
-    display: flex;
-    flex-direction: column;
-    flex: 1 1 auto;
-    min-height: 0;
-    gap: 16px;
-    animation: view-enter 160ms var(--ease-spring);
-  }
-  .view-frame.no-anim {
-    animation: none;
-  }
-
-  @keyframes view-enter {
-    from {
-      opacity: 0.72;
-      transform: translateY(4px);
-    }
-    to {
-      opacity: 1;
-      transform: translateY(0);
-    }
-  }
-
-  @media (max-width: 1320px) {
-    .shell {
-      grid-template-columns: 64px minmax(0, 1fr) 310px;
-    }
-
-    .shell.wide-stage {
-      grid-template-columns: 64px minmax(0, 1fr);
-    }
-
-    .toast-lane {
-      height: 32px;
-      padding: 2px 16px 0;
-    }
-
-    .stage {
-      padding: 2px 16px 10px;
-      gap: 11px;
-    }
-
-    .view-frame {
-      gap: 11px;
-    }
-  }
-</style>
+<ToastStack
+  toasts={store.toasts}
+  errorBanner={null}
+  onDismissToast={(id) => store.dismissToast(id)}
+/>
