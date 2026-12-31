@@ -103,7 +103,7 @@ test('selezionando del testo si ferma e la selezione resta', async ({ page }) =>
   await delta(lines('prima', 60));
   await expect.poll(() => gap(thread)).toBeLessThanOrEqual(1);
   // senza puntatore, come con «seleziona tutto» da tastiera
-  await thread.locator('.msg-content').last().evaluate((el) => {
+  await thread.locator('article.msg:not(.u) > div:not(.why)').last().evaluate((el) => {
     const range = document.createRange();
     range.setStart(el.firstChild!, 0);
     range.setEnd(el.firstChild!, 11);
@@ -136,7 +136,9 @@ test('riaprendo il ragionamento di una risposta vecchia la vista resta ferma', a
   await delta(lines('seconda', 30));
   await expect(thread).toContainText('seconda riga 30');
   const toggles = thread.getByRole('button', { name: /Ragionamento/ });
-  await toggles.first().click();
+  // il ragionamento si richiude quando inizia il testo: si riapre quello recente, il vecchio resta chiuso
+  await expect(thread.locator('.reasoning-text')).toHaveCount(0);
+  await toggles.nth(1).click();
   await expect(thread.locator('.reasoning-text')).toHaveCount(1);
   await toggles.first().evaluate((el: HTMLElement) => el.scrollIntoView({ block: 'start' }));
   const before = await top(thread);
@@ -152,6 +154,9 @@ test('chiudere il riquadro non interrompe; aprirlo porta in fondo', async ({ pag
   await delta(lines('penso', 60), true);
   await delta(lines('risposta', 40));
   const toggle = thread.getByRole('button', { name: /Ragionamento/ });
+  await expect(thought).toHaveCount(0); // richiuso da solo all'arrivo del testo
+  await toggle.click();
+  await expect(thought).toHaveCount(1);
   await expect.poll(() => gap(thread)).toBeLessThanOrEqual(1);
   await toggle.evaluate((el: HTMLElement) => el.scrollIntoView());
   await expect(jump).toBeVisible();

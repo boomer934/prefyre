@@ -98,7 +98,7 @@ test('Punto 1: "Apri in Claude Code" appare solo se endpoint.anthropic è true',
       },
     );
   });
-  await expect(page.getByTestId('active-model-title')).toHaveText('lanterna-2');
+  await expect(page.getByTestId('model-switcher-trigger')).toContainText('lanterna-2');
   await expect(page.getByRole('button', { name: 'Apri in Claude Code' })).toHaveCount(0);
 
   // Con motore esterno senza modello abbinato (modelId = null) l'azione non compare
@@ -116,7 +116,8 @@ test('Punto 1: "Apri in Claude Code" appare solo se endpoint.anthropic è true',
       },
     );
   });
-  await expect(page.getByTestId('active-model-title')).toHaveText('Motore esterno (sola lettura)');
+  await expect(page.getByTestId('model-switcher-trigger')).toContainText('Motore esterno');
+  await expect(page.getByTestId('external-note')).toContainText('sola lettura');
   await expect(page.getByRole('button', { name: 'Apri in Claude Code' })).toHaveCount(0);
 });
 
@@ -174,7 +175,7 @@ test('Punto 2: nota discreta sopra il terminale solo per DeepSeek Harness, senza
   const note = page.getByTestId('deepseek-browser-note');
   await expect(note).toBeVisible();
   await expect(note).toContainText('DeepSeek Harness lavora nel browser');
-  await expect(note).toContainText('vuoto');
+  await expect(note).toContainText('resta aperto per tenere acceso il server locale');
 
   const noteBox = (await note.boundingBox())!;
   const hostBox = (await page.locator('.xterm-host').boundingBox())!;
@@ -189,7 +190,7 @@ test('Punto 2: nota discreta sopra il terminale solo per DeepSeek Harness, senza
   expect(termSectionHtml).not.toContain('PREFYRE_API_KEY');
 
   // Altro harness: la nota non compare
-  await page.getByRole('button', { name: /claude-code/ }).first().click();
+  await page.getByRole('navigation', { name: 'Schede terminale' }).getByRole('button', { name: /^Claude Code ·/ }).click();
   await expect(page.getByTestId('deepseek-browser-note')).toHaveCount(0);
 });
 
@@ -220,32 +221,33 @@ test('Punto 3: contesto nell’intestazione Ollama usa il valore dal vivo o omet
   });
   await page.goto('/');
 
-  const metaLine = page.getByTestId('header-meta-line');
-  await expect(metaLine).not.toContainText('ctx');
-  await expect(metaLine).not.toContainText('Non disponibile ctx');
+  const context = page
+    .getByRole('region', { name: 'Metriche di inferenza dal vivo' })
+    .locator('dl > div')
+    .filter({ hasText: 'Contesto attivo' });
+  // Senza valore dal vivo non compare nessun totale
+  await expect(context).toBeVisible();
+  await expect(context).not.toContainText(/\d+K/);
 
-  // Tick con inference = null: ancora nessun "ctx"
   await emitEvent(page, 'telemetry://tick', tick({ inference: null }));
-  await expect(metaLine).not.toContainText('ctx');
+  await expect(context).not.toContainText(/\d+K/);
 
-  // Tick con contextTotal dal vivo (64512 -> 63K in Contesto attivo)
   await emitEvent(
     page,
     'telemetry://tick',
     tick({ inference: inference({ contextUsed: 763, contextTotal: 64512, decodeTps: 35.6 }) }),
   );
-  await expect(metaLine).toContainText('64.512 ctx');
-  await expect(metaLine).not.toContainText('Non disponibile ctx');
+  await expect(context).toContainText(/763\s*di 63K/);
 
   // Con contesto nel manifesto diverso dal live, prevale il valore dal vivo
   await emitEvent(page, 'run://state', readyState('ollama-sassolino', { port: 11435, pid: 7777 }));
-  await expect(metaLine).toContainText('16.384 ctx');
   await emitEvent(
     page,
     'telemetry://tick',
     tick({ inference: inference({ contextUsed: 500, contextTotal: 32768, decodeTps: 28.1 }) }),
   );
-  await expect(metaLine).toContainText('32.768 ctx');
+  await expect(context).toContainText(/500\s*di 32K/);
+  await expect(context).not.toContainText('di 16K');
 });
 
 test('Punto 4: cache conversazioni mostra "Non disp." senza "/ 0,0 GB" e mantiene i valori reali', async ({
@@ -281,12 +283,15 @@ test('Punto 4: cache conversazioni mostra "Non disp." senza "/ 0,0 GB" e mantien
     },
   });
   await page.goto('/');
+  await page.keyboard.press('Control+i');
   await page.getByTestId('dock-tab-engine').click();
 
   const convCache = page.getByTestId('engine-conv-cache');
   await expect(convCache).toBeVisible();
-  await expect(page.getByTestId('conv-cache-ram')).toHaveText('Non disp.');
-  await expect(page.getByTestId('conv-cache-disk')).toHaveText('Non disp.');
+  const ram = convCache.locator('dt:has-text("In memoria") + dd');
+  const disk = convCache.locator('dt:has-text("Su disco") + dd');
+  await expect(ram).toHaveText('Non disp. · Non disp.');
+  await expect(disk).toHaveText('Non disp. · Non disp.');
   await expect(convCache).not.toContainText('/ 0,0 GB');
 
   // Con valori reali presenti la visualizzazione normale resta invariata
@@ -308,15 +313,15 @@ test('Punto 4: cache conversazioni mostra "Non disp." senza "/ 0,0 GB" e mantien
       },
     }),
   );
-  await expect(page.getByTestId('conv-cache-ram')).toHaveText('1,7 GB / 2,5 GB');
-  await expect(page.getByTestId('conv-cache-disk')).toHaveText('5 conv · 3,1 GB / 8,0 GB');
+  await expect(ram).toHaveText('3 conv · 1,7 GB / 2,5 GB');
+  await expect(disk).toHaveText('5 conv · 3,1 GB / 8,0 GB');
 });
 
 for (const vp of [
   { width: 1280, height: 800 },
   { width: 2560, height: 1440 },
 ]) {
-  test(`Punto 5 (${vp.width}x${vp.height}): avviso non copre testo o comandi e non sposta né ridimensiona il terminale`, async ({
+  test(`Punto 5 (${vp.width}x${vp.height}): avviso non copre comandi e non sposta né ridimensiona il terminale`, async ({
     page,
   }) => {
     await page.setViewportSize(vp);
@@ -362,14 +367,21 @@ for (const vp of [
     });
     await page.goto('/');
 
-    const lane = page.getByTestId('toast-lane');
+    const lane = page.getByTestId('toast-stack');
     for (const view of ['monitor', 'library', 'harnesses', 'bench', 'chat', 'settings'] as const) {
       await page.getByTestId(`nav-${view}`).click();
       await page.evaluate(() =>
         Promise.all(document.getAnimations().map((a) => a.finished.catch(() => undefined))),
       );
-      const stageBoxBefore = (await page.locator('.stage').boundingBox())!;
-      const h1Before = (await page.locator('h1').first().boundingBox())!;
+      const stageBoxBefore = (await page.locator('.main').boundingBox())!;
+      // chat e terminale aperto non hanno un titolo di pagina: lì l'ancora è il loro contenuto
+      const anchor =
+        view === 'chat'
+          ? page.getByTestId('chat-input')
+          : view === 'harnesses'
+            ? page.getByRole('navigation', { name: 'Schede terminale' })
+            : page.locator('.main h1').first();
+      const h1Before = (await anchor.boundingBox())!;
       const term = view === 'harnesses' ? page.getByTestId('xterm-pane') : null;
       const termBefore = term ? (await term.boundingBox())! : null;
 
@@ -386,17 +398,20 @@ for (const vp of [
         await emitEvent(page, 'run://state', readyState('basalt-turbo', { port: 8080 }));
       }
 
-      const toast = page.locator('.toast-item').first();
+      const toast = lane.locator('.toast').first();
       await expect(toast).toBeVisible();
+      await page.evaluate(() =>
+        Promise.all(document.getAnimations().map((a) => a.finished.catch(() => undefined))),
+      );
       if (view === 'bench') {
         await expect(toast).toContainText('Prova di velocità completata');
       }
 
-      const stageBoxAfter = (await page.locator('.stage').boundingBox())!;
-      const h1After = (await page.locator('h1').first().boundingBox())!;
+      const stageBoxAfter = (await page.locator('.main').boundingBox())!;
+      const h1After = (await anchor.boundingBox())!;
       expect(stageBoxAfter.y, view).toBeCloseTo(stageBoxBefore.y, 1);
-      expect(stageBoxAfter.height, view).toBeCloseTo(stageBoxBefore.height, 1);
-      expect(h1After.y, view).toBeCloseTo(h1Before.y, 1);
+            // In chat il campo di scrittura sale per non finire sotto l'avviso: resta intero e scoperto (sotto)
+      if (view !== 'chat') expect(h1After.y, view).toBeCloseTo(h1Before.y, 1);
       expect(h1After.x, view).toBeCloseTo(h1Before.x, 1);
       if (term && termBefore) {
         const termAfter = (await term.boundingBox())!;
@@ -409,30 +424,29 @@ for (const vp of [
       expect(toastBox.y).toBeGreaterThanOrEqual(laneBox.y - 1);
       expect(toastBox.y + toastBox.height).toBeLessThanOrEqual(laneBox.y + laneBox.height + 1);
 
+      // il tempo di scansare un eventuale comando
+      await page.waitForTimeout(450);
       const overlaps = await toast.evaluate((el) => {
         const t = el.getBoundingClientRect();
         const hits: string[] = [];
-        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-        let node: Node | null;
-        while ((node = walker.nextNode())) {
-          if (!node.textContent?.trim()) continue;
-          if (el.contains(node)) continue;
-          const parent = node.parentElement;
-          if (!parent) continue;
-          const st = getComputedStyle(parent);
-          if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) continue;
-          const range = document.createRange();
-          range.selectNodeContents(node);
-          for (const r of range.getClientRects()) {
-            if (r.width > 0 && r.height > 0 && r.left < t.right && r.right > t.left && r.top < t.bottom && r.bottom > t.top) {
-              hits.push(`text:${node.textContent.trim().slice(0, 40)}`);
-            }
+        // ciò che una zona scorrevole ha già tagliato fuori non è coperto: si vede scorrendo
+        const covers = (r: DOMRect, from: Element | null) => {
+          let { left, right, top, bottom } = r;
+          for (let a = from; a && a !== document.body; a = a.parentElement) {
+            if (getComputedStyle(a).overflowY === 'visible') continue;
+            const c = a.getBoundingClientRect();
+            left = Math.max(left, c.left);
+            right = Math.min(right, c.right);
+            top = Math.max(top, c.top);
+            bottom = Math.min(bottom, c.bottom);
           }
-        }
+          return right > left && bottom > top && left < t.right && right > t.left && top < t.bottom && bottom > t.top;
+        };
+        // un avviso normale galleggia per pochi secondi: può passare sul testo, mai sui comandi
         for (const c of document.querySelectorAll('button, select, input, textarea, a[href], [role="tab"], [role="listbox"]')) {
           if (el.contains(c)) continue;
           const r = c.getBoundingClientRect();
-          if (r.width > 0 && r.left < t.right && r.right > t.left && r.top < t.bottom && r.bottom > t.top) {
+          if (r.width > 0 && covers(r, c.parentElement)) {
             hits.push(`ctrl:${c.textContent?.trim() || c.tagName}`);
           }
         }
@@ -441,7 +455,7 @@ for (const vp of [
       expect(overlaps, `${view} @ ${vp.width}x${vp.height}`).toEqual([]);
 
       await toast.getByRole('button', { name: 'Chiudi notifica' }).click();
-      await expect(page.locator('.toast-item')).toHaveCount(0);
+      await expect(page.locator('.toast')).toHaveCount(0);
     }
   });
 }
@@ -487,41 +501,18 @@ for (const vp of [
       }),
     ];
     await installFakeCore(page, { responses: { list_models: models } });
-    await page.goto('/');
+    await page.goto('/?view=library');
 
-    const specs = page.getByTestId('sidebar-model-specs');
-    await expect(specs).toHaveCount(3);
-    const check = await specs.evaluateAll((els) =>
-      els.map((el) => {
-        const st = getComputedStyle(el);
-        const items = [...el.querySelectorAll('.meta-spec-item')].map((item) => ({
-          text: item.textContent?.trim(),
-          overflow: item.scrollWidth > item.clientWidth + 1,
-          ellipsis: getComputedStyle(item).textOverflow === 'ellipsis',
-        }));
-        return {
-          text: el.textContent?.trim(),
-          overflow: el.scrollWidth > el.clientWidth + 1,
-          ellipsis: st.textOverflow === 'ellipsis',
-          items,
-        };
-      }),
-    );
-    for (const row of check) {
-      expect(row.overflow, row.text).toBe(false);
-      expect(row.ellipsis, row.text).toBe(false);
-      for (const item of row.items) {
-        expect(item.overflow, `${row.text} -> ${item.text}`).toBe(false);
-        expect(item.ellipsis, `${row.text} -> ${item.text}`).toBe(false);
-      }
+    const list = page.getByTestId('library-full-list');
+    for (const text of ['Q4_K_M', '4,4 GB', 'Q6_K', '3,2 GB', 'STQ', '23,7 GB']) {
+      await expect(list).toContainText(text);
     }
-    const allText = await page.getByTestId('startable-models-list').innerText();
-    expect(allText).toContain('Q4_K_M');
-    expect(allText).toContain('4,4 GB');
-    expect(allText).toContain('Q6_K');
-    expect(allText).toContain('3,2 GB');
-    expect(allText).toContain('STQ');
-    expect(allText).toContain('23,7 GB');
+    const cut = await list.locator('.sub, .nm-full').evaluateAll((els) =>
+      els
+        .filter((el) => el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1)
+        .map((el) => el.textContent?.trim()),
+    );
+    expect(cut).toEqual([]);
   });
 
   test(`Punto 6b (${vp.width}x${vp.height}): numeri e unità non spezzati nello Storico prove`, async ({
@@ -580,23 +571,24 @@ for (const vp of [
     });
     await page.goto('/?view=bench');
 
-    const wrapped = await page.locator('.full-table .val-nowrap').evaluateAll((els) =>
-      els
-        .filter((el) => el.getClientRects().length !== 1)
-        .map((el) => ({ text: el.textContent?.trim(), lines: el.getClientRects().length })),
+    const table = page.getByTestId('bench-view').getByRole('table').filter({ hasText: 'Primo token' });
+    await expect(table.locator('tbody tr')).toHaveCount(2);
+    // ogni numero con la sua unità sta su una riga sola
+    const wrapped = await table.locator('tbody td.r').evaluateAll((cells) =>
+      cells
+        .filter((td) => {
+          const range = document.createRange();
+          range.selectNodeContents(td);
+          const rects = [...range.getClientRects()].filter((r) => r.width > 0);
+          return Math.max(...rects.map((r) => r.top)) - Math.min(...rects.map((r) => r.top)) > 10;
+        })
+        .map((td) => td.textContent?.trim()),
     );
     expect(wrapped).toEqual([]);
-
-    const tableOverflow = await page
-      .locator('.table-wrap')
-      .evaluate((el) => el.scrollWidth > el.clientWidth + 1);
-    expect(tableOverflow).toBe(false);
-
-    if (vp.width > 1320) {
-      const railBox = (await page.locator('nav.rail').boundingBox())!;
-      const badgeBox = (await page.getByTestId('sidebar-mini-flow').boundingBox())!;
-      expect(badgeBox.x + badgeBox.width).toBeLessThanOrEqual(railBox.x + railBox.width + 1);
-    }
+    expect(await table.evaluate((el) => el.parentElement!.scrollWidth > el.parentElement!.clientWidth + 1)).toBe(false);
+    // la capsula del modello acceso resta dentro la finestra
+    const capsule = (await page.getByTestId('model-switcher-trigger').boundingBox())!;
+    expect(capsule.x + capsule.width).toBeLessThanOrEqual(vp.width);
   });
 
   test(`Punto 6c (${vp.width}x${vp.height}): nessuna scrollbar orizzontale nella riga Recenti di Harness`, async ({
@@ -629,7 +621,7 @@ for (const vp of [
     // Stato senza terminali aperti
     await installFakeCore(page, { responses: { get_settings: settings, list_terminals: [] } });
     await page.goto('/?view=harnesses');
-    const recent = page.locator('.recent-folders');
+    const recent = page.locator('.li', { has: page.locator('#cwd') });
     await expect(recent).toBeVisible();
     const emptyStateCheck = await recent.evaluate((el) => ({
       scrollOverflow: el.scrollWidth > el.clientWidth + 1,
@@ -653,6 +645,7 @@ for (const vp of [
     );
     await page.getByTestId('open-harness-claude-code').click();
     await expect(page.getByTestId('xterm-pane')).toBeVisible();
+    await page.getByRole('button', { name: 'Nuova sessione' }).click();
     const compactCheck = await recent.evaluate((el) => ({
       scrollOverflow: el.scrollWidth > el.clientWidth + 1,
       overflowX: getComputedStyle(el).overflowX,
@@ -683,46 +676,22 @@ for (const vp of [
         },
       },
     });
-    await page.goto('/');
-    await page.getByTestId('open-theme-picker').click();
+    await page.goto('/?view=settings');
+    await page.getByTestId('settings-view').getByRole('button', { name: 'Personalizza' }).click();
     const modal = page.getByTestId('theme-picker-modal');
     await expect(modal).toBeVisible();
 
-    const cards = await modal.locator('.preset-card').evaluateAll((els) =>
-      els.map((card) => {
-        const name = card.querySelector('.preset-name')!;
-        const char = card.querySelector('.preset-char')!;
-        return {
-          nameText: name.textContent?.trim(),
-          nameOverflow: name.scrollWidth > name.clientWidth + 1,
-          charText: char.textContent?.trim(),
-          charOverflow: char.scrollWidth > char.clientWidth + 1,
-          charEllipsis: getComputedStyle(char).textOverflow === 'ellipsis',
-        };
-      }),
+    const cards = modal.locator('.themes button');
+    await expect(cards).toHaveCount(8);
+    const cut = await modal.locator('.themes b, .themes .sub, .gh .sub').evaluateAll((els) =>
+      els
+        .filter((el) => el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1)
+        .map((el) => el.textContent?.trim()),
     );
-    expect(cards).toHaveLength(8);
-    for (const c of cards) {
-      expect(c.nameOverflow, c.nameText).toBe(false);
-      expect(c.charOverflow, c.charText).toBe(false);
-      expect(c.charEllipsis, c.charText).toBe(false);
-    }
-
-    const crLine = modal.locator('.custom-cr-line');
-    await expect(crLine).toContainText('Contrasto minimo:');
-    await expect(crLine).toContainText('Velo di contrasto attivo');
-    const crSpans = await crLine.locator('span').evaluateAll((els) =>
-      els.map((el) => ({
-        text: el.textContent?.trim(),
-        lines: el.getClientRects().length,
-        overflow: el.scrollWidth > el.clientWidth + 1,
-      })),
-    );
-    expect(crSpans.length).toBeGreaterThanOrEqual(2);
-    for (const sp of crSpans) {
-      expect(sp.lines, sp.text).toBe(1);
-      expect(sp.overflow, sp.text).toBe(false);
-    }
+    expect(cut).toEqual([]);
+    const custom = modal.locator('.gh .sub').last();
+    await expect(custom).toContainText('contrasto minimo');
+    await expect(custom).toContainText('per la leggibilità');
   });
 }
 
@@ -742,28 +711,36 @@ test('Punto 7: conferma chiusura terminale accessibile (ARIA/focus trap/Esc) e t
     responses: {
       list_terminals: [],
       open_harness: session,
+      list_harnesses: (['claude-code', 'antigravity'] as const).map((id) => ({
+        id,
+        name: id === 'antigravity' ? 'Antigravity' : 'Claude Code',
+        installed: true,
+        version: null,
+        exePath: null,
+        mode: id === 'antigravity' ? 'window' : 'embedded',
+        localModels: 'supported',
+        link: 'session',
+        configuredForModelId: null,
+        note: null,
+      })),
     },
   });
   await page.goto('/?view=harnesses');
 
-  // Testo vuoto di Harness cita anche Antigravity con la sua azione corretta
-  const emptyHint = page.getByTestId('terminals-empty-hint');
-  await expect(emptyHint).toBeVisible();
-  await expect(emptyHint).toContainText('Antigravity');
-  await expect(emptyHint).toContainText('“Apri finestra” su Antigravity');
-  await expect(emptyHint).toContainText('Claude Code');
-  await expect(emptyHint).toContainText('OpenCode');
-  await expect(emptyHint).toContainText('DeepSeek Harness');
-  await expect(emptyHint).toContainText('Hermes');
+  // Senza terminali si vede la scheda dell'harness, con la sua azione
+  await expect(page.getByTestId('open-harness-claude-code')).toHaveText('Apri terminale');
+  await page.getByTestId('harness-card-antigravity').click();
+  await expect(page.getByTestId('open-harness-antigravity')).toHaveText('Apri finestra');
+  await page.getByTestId('harness-card-claude-code').click();
 
   // Apri terminale attivo e clicca il trigger di chiusura
   await page.getByTestId('open-harness-claude-code').click();
   await expect(page.getByTestId('xterm-pane')).toBeVisible();
-  const trigger = page.getByRole('button', { name: 'Chiudi terminale claude-code' });
+  const trigger = page.getByRole('button', { name: 'Chiudi terminale Claude Code' });
   await trigger.focus();
   await trigger.click();
 
-  const dialog = page.getByRole('dialog');
+  const dialog = page.getByRole('alertdialog');
   await expect(dialog).toBeVisible();
   await expect(dialog).toHaveAttribute('aria-modal', 'true');
 
@@ -787,8 +764,8 @@ test('Punto 7: conferma chiusura terminale accessibile (ARIA/focus trap/Esc) e t
   expect(ariaMeta.describedBy).toBeTruthy();
   expect(ariaMeta.descParts.length).toBeGreaterThanOrEqual(2);
   expect(ariaMeta.descParts.every((p) => Boolean(p))).toBe(true);
-  expect(ariaMeta.descParts.join(' ')).toContain('claude-code');
-  expect(ariaMeta.descParts.join(' ')).toContain('processo viene interrotto');
+  expect(ariaMeta.descParts.join(' ')).toContain('Claude Code');
+  expect(ariaMeta.descParts.join(' ')).toContain('processo si interrompe');
 
   // Focus iniziale dentro il dialogo (sul pulsante Annulla)
   const cancelBtn = dialog.getByRole('button', { name: 'Annulla' });

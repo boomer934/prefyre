@@ -102,7 +102,8 @@ export type MockScenarioId =
   | 'external-conflict'
   | 'failed'
   | 'null-data'
-  | 'first-open';
+  | 'first-open'
+  | 'section-error';
 
 export interface MockScenarioDescriptor {
   id: MockScenarioId;
@@ -129,6 +130,7 @@ export const MOCK_SCENARIOS: readonly MockScenarioDescriptor[] = __APP_BUILD__ ?
   { id: 'failed', label: 'Errore avvio (OOM RAM)', description: 'Fallimento con codice uscita e log ispezionabili.' },
   { id: 'null-data', label: 'Dati null (GPU/inferenza assenti)', description: 'Verifica onestà sui dati mancanti senza zeri finti.' },
   { id: 'first-open', label: 'Prima apertura (stato iniziale)', description: 'Mostra la guida iniziale e stato pronto al primo avvio.' },
+  { id: 'section-error', label: 'Sezione non aggiornata (Libreria)', description: 'Fermo, con la Libreria che dichiara una lettura fallita.' },
 ];
 
 export type UnlistenFn = () => void;
@@ -428,6 +430,7 @@ export function createMockApi(initialScenario: MockScenarioId = 'decode-basalt')
     if (
       scenario === 'idle' ||
       scenario === 'first-open' ||
+      scenario === 'section-error' ||
       scenario === 'external-conflict' ||
       runState.state === 'idle' ||
       runState.state === 'failed'
@@ -930,6 +933,7 @@ export function createMockApi(initialScenario: MockScenarioId = 'decode-basalt')
         break;
       case 'idle':
       case 'first-open':
+      case 'section-error':
       case 'external-conflict':
         setRunState({ state: 'idle' });
         break;

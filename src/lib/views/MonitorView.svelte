@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { APP_NAME } from '../brand';
+  import { onMount } from 'svelte';
+  import type { HarnessInfo } from '../contract';
   import {
-    engineLabel,
     fmtContextShort,
     fmtDec,
     fmtDiskSpeed,
@@ -9,11 +9,14 @@
     fmtGb,
     fmtInt,
     fmtPct,
+    fmtTimeShort,
   } from '../format';
   import type { AppStateStore } from '../state/appState.svelte';
-  import FlowChamber from '../components/FlowChamber.svelte';
-  import TechDetailsDock from '../components/TechDetailsDock.svelte';
+  import AppIcon, { type IconName } from '../components/AppIcon.svelte';
   import FirstRunBanner from '../components/FirstRunBanner.svelte';
+  import FlowChamber from '../components/FlowChamber.svelte';
+  import InspectorPane from '../components/InspectorPane.svelte';
+  import SectionNotice from '../components/SectionNotice.svelte';
 
   interface Props {
     store: AppStateStore;
@@ -31,7 +34,6 @@
     | 'idle'
     | 'failed';
 
-  // Blocker 3: stati distinti e onesti di RunState + inference
   const heroMode = $derived.by<HeroMode>(() => {
     const rs = store.runState;
     if (rs.state === 'failed') return 'failed';
@@ -39,59 +41,68 @@
     if (rs.state === 'stopping') return 'stopping';
     if (rs.state === 'idle') return 'idle';
     const inf = store.latestTick?.inference;
-    // activity null = il motore non dice cosa sta facendo: mai "Pronto in attesa"
     if (!inf || inf.activity === null) return 'ready-no-telemetry';
     if (inf.activity === 'prefill') return 'prefill';
     if (inf.activity === 'decode') return 'decode';
     return 'ready-idle';
   });
 
-  const derivedSet = $derived(new Set(store.latestTick?.inference?.derived ?? []));
+  const PHASE_META: Record<HeroMode, { label: string; dot: string }> = {
+    idle: { label: 'Fermo', dot: 'off' },
+    starting: { label: 'Caricamento', dot: 'warn' },
+    stopping: { label: 'Arresto in corso', dot: 'warn' },
+    failed: { label: 'Errore avvio', dot: 'err' },
+    'ready-idle': { label: 'Pronto in attesa', dot: 'ok' },
+    prefill: { label: 'Lettura del prompt', dot: 'ok' },
+    decode: { label: 'Decode attivo', dot: 'ok' },
+    'ready-no-telemetry': { label: 'Attività non disponibile', dot: '' },
+  };
 
-  const peakDecodeTps = $derived.by<number | null>(() => {
-    let peak = -1;
-    for (const tk of store.history) {
-      const v = tk.inference?.decodeTps;
-      if (v !== null && v !== undefined && v > peak) peak = v;
-    }
-    return peak >= 0 ? peak : null;
-  });
+  const phase = $derived(PHASE_META[heroMode]);
+  const inf = $derived(store.latestTick?.inference ?? null);
+  const gpu = $derived(store.latestTick?.gpu ?? null);
+  const sys = $derived(store.latestTick?.system ?? null);
+  const experts = $derived(store.latestTick?.experts ?? null);
+  const derivedList = $derived(inf?.derived ?? []);
+  const isReady = $derived(store.runState.state === 'ready');
+  const isBasaltActive = $derived(
+    store.activeModel?.manifest.engine === 'basalt' || store.buildInfo?.engine === 'basalt',
+  );
+  const missingText = $derived(
+    store.runState.state === 'idle' || store.runState.state === 'failed'
+      ? 'Nessun motore in esecuzione'
+      : 'Non disponibile da questo motore',
+  );
 
-  const avgDecodeTps = $derived.by<number | null>(() => {
-    let sum = 0;
-    let count = 0;
-    for (const tk of store.history) {
-      const v = tk.inference?.decodeTps;
-      if (v !== null && v !== undefined) {
-        sum += v;
-        count++;
-      }
-    }
-    return count > 0 ? sum / count : null;
-  });
+  // Stato misurato per evitare qualsiasi sovrapposizione fra FlowChamber e testata/azioni
+  let stageEl: HTMLElement | undefined = $state();
+  let heroEl: HTMLDivElement | undefined = $state();
+  let actsEl: HTMLDivElement | undefined = $state();
+  let flowTopInset = $state(230);
 
-  const vramRatio = $derived.by<number | null>(() => {
-    const u = store.latestTick?.gpu?.vramUsedBytes;
-    const tot = store.latestTick?.gpu?.vramTotalBytes;
-    if (u === null || u === undefined || tot === null || tot === undefined || tot <= 0) return null;
-    return Math.max(0, Math.min(1, u / tot));
-  });
+  let elapsedStartSec = $state(0);
 
-  const ramRatio = $derived.by<number | null>(() => {
-    const s = store.latestTick?.system;
-    if (!s || s.ramTotalBytes <= 0) return null;
-    return Math.max(0, Math.min(1, s.ramUsedBytes / s.ramTotalBytes));
-  });
+  // Popover "Scegli l'harness"
+  let hinBtnEl: HTMLButtonElement | undefined = $state();
+  let hinPopEl: HTMLDivElement | undefined = $state();
+  let hinPopStyle = $state('');
 
-  // Blocker 5: nome GPU reale dal contratto (mai "RTX 5060" hardcoded!)
-  const gpuLabel = $derived.by(() => {
-    const name = store.latestTick?.gpu?.name;
-    if (!name) return 'GPU / VRAM';
-    const short = name.replace(/^NVIDIA\s+GeForce\s+/i, '').trim();
-    return `VRAM ${short || name}`;
-  });
+  const decodeHistory = $derived(
+    store.history
+      .map((t) => t.inference?.decodeTps)
+      .filter((v): v is number => v !== null && v !== undefined && Number.isFinite(v)),
+  );
 
-  // Basalt prefill dal vivo è una media durante la lettura
+  const peakDecodeTps = $derived(
+    decodeHistory.length > 0 ? Math.max(...decodeHistory) : null,
+  );
+
+  const avgDecodeTps = $derived(
+    decodeHistory.length > 0
+      ? decodeHistory.reduce((acc, v) => acc + v, 0) / decodeHistory.length
+      : null,
+  );
+
   // Richieste del motore acceso adesso (le precedenti sono di un altro avvio), la più recente per prima
   const currentRequests = $derived.by(() => {
     const run = store.runState;
@@ -101,10 +112,8 @@
       .filter((r) => !(Date.parse(r.at) < since))
       .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
   });
-  const lastPrefillTps = $derived(
-    currentRequests.find((r) => r.prefillTps !== null)?.prefillTps ?? null,
-  );
-  const lastTtftMs = $derived(currentRequests.find((r) => r.ttftMs !== null)?.ttftMs ?? null);
+  const lastPrefillReq = $derived(currentRequests.find((r) => r.prefillTps !== null) ?? null);
+  const lastTtftReq = $derived(currentRequests.find((r) => r.ttftMs !== null) ?? null);
   // llama.cpp e Ollama la velocità di lettura la dicono: finché non è finita
   // nessuna richiesta non si può dire che manchi
   const awaitingFirstRequest = $derived.by(() => {
@@ -117,982 +126,665 @@
     );
   });
 
-  const isBasaltActive = $derived(
-    store.activeModel?.manifest.engine === 'basalt' || store.buildInfo?.engine === 'basalt',
-  );
+  const lastUsedModel = $derived.by(() => {
+    const startable = store.models.filter((m) => m.startable);
+    const withDate = [...startable]
+      .filter((m) => m.lastUsedAt !== null)
+      .sort((a, b) => (b.lastUsedAt ?? '').localeCompare(a.lastUsedAt ?? ''));
+    return withDate[0] ?? startable[0] ?? null;
+  });
 
-  // Polling get_expert_map SOLO quando la vista Motore è aperta e al massimo ogni 5 secondi!
+  const vramRatio = $derived.by(() => {
+    if (!gpu || gpu.vramUsedBytes === null || !gpu.vramTotalBytes || gpu.vramTotalBytes <= 0) {
+      return 0;
+    }
+    return Math.max(0, Math.min(1, gpu.vramUsedBytes / gpu.vramTotalBytes));
+  });
+
+  const ramRatio = $derived.by(() => {
+    if (!sys || sys.ramTotalBytes <= 0) return 0;
+    return Math.max(0, Math.min(1, sys.ramUsedBytes / sys.ramTotalBytes));
+  });
+
+  const vramSub = $derived.by(() => {
+    if (!gpu) return '';
+    const vp = gpu.vramParts;
+    if (vp) {
+      const parts: string[] = [];
+      if (vp.experts !== null) parts.push(`esperti ${fmtDec(vp.experts / 1024 ** 3)}`);
+      if (vp.kv !== null) parts.push(`KV ${fmtDec(vp.kv / 1024 ** 3)}`);
+      if (vp.other !== null) parts.push(`altro ${fmtDec(vp.other / 1024 ** 3)}`);
+      if (parts.length > 0) return parts.join(' · ');
+    }
+    if (gpu.vramUsedBytes !== null && gpu.vramTotalBytes && gpu.vramTotalBytes > 0) {
+      return `${Math.round((gpu.vramUsedBytes / gpu.vramTotalBytes) * 100)}% allocata`;
+    }
+    return 'Non disp.';
+  });
+
+  const gpuSubBase = $derived.by(() => {
+    if (!gpu) return '';
+    const parts: string[] = [];
+    parts.push(gpu.utilPct !== null ? `${gpu.utilPct}%` : 'utilizzo non disponibile');
+    if (gpu.powerW !== null) parts.push(`${Math.round(gpu.powerW)} W`);
+    parts.push(gpu.fanPct !== null ? `ventola ${gpu.fanPct}%` : 'ventola non disponibile');
+    return parts.join(' · ');
+  });
+
+  /** "alle 16:06" se è di oggi, altrimenti "il 29/12 alle 16:06" */
+  function lastUseText(iso: string): string {
+    const at = new Date(iso);
+    const time = fmtTimeShort(iso).slice(0, 5);
+    if (at.toDateString() === new Date().toDateString()) return `alle ${time}`;
+    const two = (n: number) => String(n).padStart(2, '0');
+    return `il ${two(at.getDate())}/${two(at.getMonth() + 1)} alle ${time}`;
+  }
+
+  const idleSummary = $derived.by(() => {
+    // "a riposo" solo se la GPU lo dice davvero
+    const rest = gpu?.utilPct !== null && gpu?.utilPct !== undefined && gpu.utilPct < 5;
+    const lead = rest ? 'La GPU è a riposo. ' : '';
+    if (!lastUsedModel) return `${lead}Aggiungi o configura un modello nella Libreria.`;
+    if (lastUsedModel.lastUsedAt) {
+      return `${lead}L’ultimo usato è ${lastUsedModel.manifest.name}, ${lastUseText(lastUsedModel.lastUsedAt)}.`;
+    }
+    return `${lead}${lastUsedModel.manifest.name} è pronto da avviare.`;
+  });
+
+  const prefillSummary = $derived.by(() => {
+    if (inf?.contextUsed !== null && inf?.contextUsed !== undefined) {
+      const speedPart = inf.prefillTps !== null ? ` a ${fmtInt(inf.prefillTps)} tok/s` : '';
+      return `${fmtInt(inf.contextUsed)} token letti${speedPart}`;
+    }
+    const speedPart = inf?.prefillTps !== null && inf?.prefillTps !== undefined ? ` a ${fmtInt(inf.prefillTps)} tok/s` : '';
+    return `Lettura prompt in corso${speedPart}`;
+  });
+
+  const prefillMetaText = $derived.by(() => {
+    if (!inf) return '';
+    const queue = inf.requestsWaiting !== null ? `${inf.requestsWaiting} in coda` : 'coda non disp.';
+    return isBasaltActive ? `media durante la lettura · ${queue}` : queue;
+  });
+
+  const failedModelName = $derived.by(() => {
+    if (store.runState.state !== 'failed') return '';
+    const id = store.runState.modelId;
+    return store.models.find((m) => m.manifest.id === id)?.manifest.name ?? id;
+  });
+
+  const startableCount = $derived(store.models.filter((m) => m.startable).length);
+
+  function harnessIcon(h: HarnessInfo): IconName {
+    if (h.mode === 'window') return 'win';
+    if (h.id === 'deepseek-harness') return 'globe';
+    return 'term';
+  }
+
+  function openHarnessById(id: HarnessInfo['id']): void {
+    const harness = store.harnesses.find((h) => h.id === id);
+    if (harness) void store.openHarness(harness);
+    else store.openHarnessView(id);
+  }
+
+  function retryFailedModel(): void {
+    if (store.runState.state === 'failed') {
+      void store.startModel(store.runState.modelId);
+    }
+  }
+
+  function openFailedSettings(): void {
+    if (store.runState.state === 'failed') {
+      store.inspectedModelId = store.runState.modelId;
+      store.activeDockTab = 'settings';
+      store.detailsOpen = true;
+    }
+  }
+
+  function measureFlowTopInset(): void {
+    if (!stageEl || heroMode === 'failed') return;
+    const stageRect = stageEl.getBoundingClientRect();
+    let maxBottom = stageRect.top + (window.innerHeight <= 760 ? 186 : 206);
+    if (heroEl) {
+      maxBottom = Math.max(maxBottom, heroEl.getBoundingClientRect().bottom + 12);
+    }
+    if (actsEl && actsEl.getBoundingClientRect().height > 0) {
+      maxBottom = Math.max(maxBottom, actsEl.getBoundingClientRect().bottom + 12);
+    }
+    const raw = Math.round(maxBottom - stageRect.top);
+    const cap = Math.max(140, Math.round(stageRect.height * 0.56));
+    flowTopInset = Math.max(120, Math.min(raw, cap));
+  }
+
+  function updateHinPopPosition(): void {
+    if (!hinBtnEl || !hinPopEl) return;
+    const r = hinBtnEl.getBoundingClientRect();
+    const w = 300;
+    const left = Math.max(8, Math.min(window.innerWidth - w - 8, r.right - w));
+    const top = r.bottom + 6;
+    const originX = r.left + r.width / 2 - left;
+    hinPopStyle = `width:${w}px;left:${left}px;top:${top}px;transform-origin:${originX}px 0;`;
+  }
+
+  function handleHinKeyDown(ev: KeyboardEvent): void {
+    if (!hinPopEl) return;
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      store.closePopover();
+      hinBtnEl?.focus();
+      return;
+    }
+    if (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp') return;
+    const items = Array.from(hinPopEl.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:enabled'));
+    if (items.length === 0) return;
+    ev.preventDefault();
+    const cur = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (ev.key === 'ArrowDown') items[(cur + 1) % items.length].focus();
+    else items[(cur <= 0 ? items.length : cur) - 1].focus();
+  }
+
+  onMount(() => {
+    const ro = new ResizeObserver(() => measureFlowTopInset());
+    if (stageEl) ro.observe(stageEl);
+    if (heroEl) ro.observe(heroEl);
+    if (actsEl) ro.observe(actsEl);
+    measureFlowTopInset();
+    return () => ro.disconnect();
+  });
+
   $effect(() => {
-    const canPoll =
-      store.detailsOpen &&
-      store.activeDockTab === 'engine' &&
-      store.activeView === 'monitor' &&
-      !store.pageHidden &&
-      store.runState.state === 'ready';
-    if (!canPoll) return;
+    void heroMode;
+    void store.showFirstRunGuide;
+    void store.detailsOpen;
+    void store.sidebarCollapsed;
+    void store.runState;
+    requestAnimationFrame(measureFlowTopInset);
+  });
 
-    void store.loadEngineRecords();
-    void store.loadExpertMapIfAllowed(false);
-
-    const id = setInterval(() => {
-      void store.loadExpertMapIfAllowed(false);
-    }, 5000);
+  $effect(() => {
+    if (store.runState.state !== 'starting') {
+      elapsedStartSec = 0;
+      return;
+    }
+    const startedMs = Date.parse(store.runState.startedAt) || Date.now();
+    const update = () => {
+      elapsedStartSec = Math.max(0, (Date.now() - startedMs) / 1000);
+    };
+    update();
+    const id = setInterval(update, 250);
     return () => clearInterval(id);
   });
 
-  // Blocker 4: titolo coerente anche quando external ha matchedModelId !== null
-  const headerTitle = $derived.by(() => {
-    if (store.isExternalEngine) {
-      return store.activeModel
-        ? `${store.activeModel.manifest.name} (motore esterno)`
-        : 'Motore esterno (sola lettura)';
-    }
-    if (store.activeModel) return store.activeModel.manifest.name;
-    return 'Nessun modello attivo';
+  $effect(() => {
+    if (store.activePopover !== 'hin') return;
+    requestAnimationFrame(() => {
+      updateHinPopPosition();
+      hinPopEl?.querySelector<HTMLButtonElement>('[role="menuitem"]:enabled')?.focus();
+    });
+    const onPointerDown = (ev: PointerEvent) => {
+      const target = ev.target as Node | null;
+      if (!target) return;
+      if (hinPopEl?.contains(target) || hinBtnEl?.contains(target)) return;
+      store.closePopover();
+    };
+    const onResize = () => updateHinPopPosition();
+    document.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('resize', onResize);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('resize', onResize);
+    };
   });
-
-  const headerContextTokens = $derived.by<number | null>(() => {
-    const live = store.latestTick?.inference?.contextTotal;
-    if (live !== null && live !== undefined && Number.isFinite(live) && live > 0) {
-      return live;
-    }
-    const configured = store.activeModel?.manifest.settings.contextTokens;
-    if (configured !== null && configured !== undefined && Number.isFinite(configured) && configured > 0) {
-      return configured;
-    }
-    return null;
-  });
-
-  // A motore fermo il dato manca perché non gira niente, non perché il motore non lo fornisce
-  const engineStopped = $derived(store.runState.state === 'idle' || store.runState.state === 'failed');
-  const missingText = $derived(engineStopped ? 'Nessun motore in esecuzione' : 'Non disponibile da questo motore');
 </script>
 
-{#if store.showFirstRunGuide}
-  <FirstRunBanner
-    startableCount={store.models.filter((m) => m.startable).length}
-    discoveredCount={store.discoveredModels.length}
-    onStartFirst={() => {
-      const first = store.models.find((m) => m.startable);
-      if (first) void store.startModel(first.manifest.id);
-    }}
-    onOpenLibrary={() => {
-      store.dismissFirstRunGuide();
-      store.activeView = 'library';
-    }}
-    onOpenThemes={() => (store.themeModalOpen = true)}
-    onDismiss={() => store.dismissFirstRunGuide()}
-  />
-{/if}
+{#snippet calc(on: boolean)}
+  {#if on}<small class="calc" title="Calcolato da Prefyre">calcolato</small>{/if}
+{/snippet}
 
-<!-- Header modello attivo -->
-<header class="stage-header">
-  <div class="model-identity">
-    <div class="title-row">
-      <h1 class="model-title" data-testid="active-model-title">{headerTitle}</h1>
-
-      <span class="state-pill {heroMode}" data-testid="run-state-pill">
-        <span class="pill-dot"></span>
-        {#if heroMode === 'decode'}
-          Decode attivo
-        {:else if heroMode === 'prefill'}
-          Lettura del prompt
-        {:else if heroMode === 'starting'}
-          Caricamento
-        {:else if heroMode === 'stopping'}
-          Arresto in corso
-        {:else if heroMode === 'ready-idle'}
-          Pronto in attesa
-        {:else if heroMode === 'ready-no-telemetry'}
-          Attività non disponibile
-        {:else if heroMode === 'failed'}
-          Errore avvio
-        {:else}
-          Fermo
-        {/if}
-      </span>
-    </div>
-
-    <p class="meta-line mono" data-testid="header-meta-line">
-      {#if store.isExternalEngine && store.runState.state === 'ready'}
-        PID {store.runState.pid}
-        · {store.activeEndpointUrl ? store.activeEndpointUrl.replace(/^http:\/\//, '').replace(/\/v1$/, '') : 'porta non disponibile'}
-        · {store.runState.readyAt ? `pronto dalle ${store.runState.readyAt}` : 'ora pronto: non disponibile (motore esterno)'}
-      {:else if store.activeModel}
-        {engineLabel(store.activeModel.manifest.engine)}
-        {store.buildInfo?.version ? ` ${store.buildInfo.version}` : ''}
-        · 127.0.0.1:{store.runState.state === 'ready'
-          ? store.runState.port
-          : store.activeModel.manifest.endpoint.port}
-        {#if headerContextTokens !== null}
-          · {fmtInt(headerContextTokens)} ctx
-        {/if}
-        · KV {store.activeModel.manifest.settings.kvType ?? 'Non disponibile'}
-        {#if store.latestTick?.gpu}
-          · Driver {store.latestTick.gpu.driver}{store.latestTick.gpu.cuda ? ` · CUDA ${store.latestTick.gpu.cuda}` : ''}
-        {/if}
-      {:else}
-        Scegli un modello dalla libreria a destra o premi Ctrl+K.
-      {/if}
-    </p>
-  </div>
-
-  <div class="header-actions">
-    {#if store.runState.state === 'ready'}
-      <button
-        type="button"
-        class="btn-outline"
-        disabled={!store.activeEndpointUrl}
-        title={store.activeEndpointUrl ?? 'Endpoint non disponibile per questo motore'}
-        onclick={() => void store.copyEndpoint()}
-      >
-        Copia endpoint
-      </button>
-      <button
-        type="button"
-        class="btn-outline"
-        onclick={() => (store.activeView = 'chat')}
-      >
-        Chat rapida
-      </button>
-      {#if store.activeModel?.manifest.endpoint.anthropic}
-        <button
-          type="button"
-          class="btn-primary"
-          onclick={() => {
-            const claude = store.harnesses.find((h) => h.id === 'claude-code');
-            if (claude) void store.openHarness(claude);
-          }}
-        >
-          Apri in Claude Code
-        </button>
-      {/if}
-      {#if store.isExternalEngine}
-        <button
-          type="button"
-          class="btn-outline"
-          data-testid="detach-external-btn"
-          onclick={() => void store.detachExternal()}
-        >
-          Scollega
-        </button>
-      {:else}
-        <button type="button" class="btn-danger" onclick={() => void store.stopModel()}>
-          Ferma
-        </button>
-      {/if}
-    {:else if store.runState.state === 'starting'}
-      <!-- Fix #4: unico pulsante principale "Annulla caricamento" (l'altro è solo sulla riga modello) -->
-      <button type="button" class="btn-danger" data-testid="cancel-loading-primary" onclick={() => void store.stopModel()}>
-        Annulla caricamento
-      </button>
-    {:else if store.externalEngines.length > 0}
-      <button type="button" class="btn-outline" onclick={() => void store.openExternalEngineDialog()}>
-        Motore esterno rilevato ({store.externalEngines.length})
-      </button>
+<div class={['mon', store.showFirstRunGuide && 'has-guide']} data-testid="monitor-view">
+  {#if heroMode !== 'idle'}<h1 class="vh">Monitoraggio: {phase.label}</h1>{/if}
+  <div class="mon-c">
+    {#if store.showFirstRunGuide}
+      <FirstRunBanner
+        {startableCount}
+        discoveredCount={store.discoveredModels.length}
+        onOpenLibrary={() => {
+          store.dismissFirstRunGuide();
+          store.activeView = 'library';
+        }}
+        onOpenThemes={() => (store.themeModalOpen = true)}
+        onDismiss={() => store.dismissFirstRunGuide()}
+      />
     {/if}
-  </div>
-</header>
 
-{#if store.isExternalEngine && store.runState.state === 'ready'}
-  <div class="external-banner" role="status" data-testid="external-readonly-banner">
-    <span>
-      Motore rilevato fuori da {APP_NAME} (PID {store.runState.pid}). Monitoraggio in sola lettura:
-      {APP_NAME} non lo chiude mai da sola.
-    </span>
-    <div class="ext-banner-btns">
-      <button type="button" class="btn-outline-sm" onclick={() => void store.openExternalEngineDialog()}>
-        Opzioni motore esterno
-      </button>
-      <button type="button" class="btn-outline-sm" onclick={() => void store.detachExternal()}>
-        Scollega
-      </button>
-    </div>
-  </div>
-{/if}
+    <SectionNotice
+      error={store.sectionErrors.runState}
+      onRetry={() => void store.retrySection('runState')}
+    />
+    <SectionNotice
+      error={store.sectionErrors.models}
+      onRetry={() => void store.retrySection('models')}
+    />
 
-<!-- Numeri eroici non incorniciati (Fix 6c: unità tok/s ben accostata al numero; Fix #2: Lettura del prompt / token letti; Fix #5: dicitura piena senza ripetizione) -->
-<section class="hero-strip" aria-label="Metriche di inferenza dal vivo">
-  <div class="hero-primary">
-    {#if heroMode === 'decode'}
-      <div class="hero-val-row">
-        {#if store.latestTick?.inference?.decodeTps !== null && store.latestTick?.inference?.decodeTps !== undefined}
-          <span class="hero-number mono" data-testid="hero-primary-value">
-            {fmtDec(store.latestTick.inference.decodeTps)}
-          </span>
-          <span class="hero-unit">tok/s</span>
-        {:else}
-          <span class="hero-unavail" data-testid="hero-primary-value">Non disponibile da questo motore</span>
-        {/if}
+    <section class="stage" aria-label="Modello acceso" bind:this={stageEl}>
+      <div class="flow" style:visibility={heroMode === 'failed' ? 'hidden' : undefined}>
+        <FlowChamber
+          theme={store.activeTheme}
+          runState={store.runState}
+          tick={store.latestTick}
+          history={store.history}
+          reducedMotion={store.reducedMotion}
+          hidden={store.pageHidden || heroMode === 'failed'}
+          topInset={flowTopInset}
+          modelName={store.activeModel?.manifest.name ?? null}
+          modelSizeBytes={store.activeModel?.sizeBytes ?? null}
+          showFailure={false}
+          showElapsed={false}
+          onRetryModel={retryFailedModel}
+        />
       </div>
-      <div class="hero-sub mono">
-        {#if peakDecodeTps !== null && avgDecodeTps !== null}
-          Picco {fmtDec(peakDecodeTps)} tok/s · Media {fmtDec(avgDecodeTps)} tok/s
-        {:else}
-          In attesa di campioni decode
-        {/if}
-        {#if derivedSet.has('decodeTps')}
-          <span class="calc-tag" data-testid="derived-tag-decodeTps">Calcolato</span>
-        {/if}
-      </div>
-    {:else if heroMode === 'prefill'}
-      <div class="hero-val-row">
-        <span class="hero-number mono" data-testid="hero-primary-value">
-          {store.latestTick?.inference?.prefillProgress !== null &&
-          store.latestTick?.inference?.prefillProgress !== undefined
-            ? `${Math.round(store.latestTick.inference.prefillProgress * 100)}%`
-            : 'In corso'}
-        </span>
-        <span class="hero-unit">lettura prompt</span>
-        {#if derivedSet.has('prefillProgress')}
-          <span class="calc-tag" data-testid="derived-tag-prefillProgress">Calcolato</span>
-        {/if}
-      </div>
-      <div class="hero-sub mono">
-        {fmtInt(store.latestTick?.inference?.contextUsed)} token letti ·
-        {store.latestTick?.inference?.prefillTps !== null && store.latestTick?.inference?.prefillTps !== undefined
-          ? `${fmtInt(store.latestTick.inference.prefillTps)} tok/s${isBasaltActive ? ' (media durante la lettura)' : ''}`
-          : 'velocità non disponibile'}
-      </div>
-    {:else if heroMode === 'starting' && store.runState.state === 'starting'}
-      <div class="hero-val-row">
-        <span class="hero-number mono" data-testid="hero-primary-value">
-          {store.runState.progress !== null ? `${Math.round(store.runState.progress * 100)}%` : 'In corso'}
-        </span>
-        <span class="hero-unit">avvio</span>
-      </div>
-      <div class="hero-sub">{store.runState.phase}</div>
-    {:else if heroMode === 'stopping'}
-      <div class="hero-val-row">
-        <span class="hero-number mono muted" data-testid="hero-primary-value">Arresto</span>
-      </div>
-      <div class="hero-sub">Arresto in corso · attesa rilascio della VRAM.</div>
-    {:else if heroMode === 'ready-idle'}
-      <div class="hero-val-row">
-        <span class="hero-number mono ready" data-testid="hero-primary-value">Pronto</span>
-      </div>
-      <div class="hero-sub">Modello caricato e in attesa di richieste.</div>
-    {:else if heroMode === 'ready-no-telemetry'}
-      <div class="hero-val-row">
-        <span class="hero-unavail" data-testid="hero-primary-value">Attività non disponibile</span>
-      </div>
-      <div class="hero-sub">
-        {#if store.latestTick?.inference}
-          Il motore non indica se sta leggendo il prompt o generando.
-        {:else}
-          Motore attivo · nessuna telemetria dal vivo (consulta Richieste recenti, Log processo e Build).
-        {/if}
-      </div>
-    {:else if heroMode === 'failed'}
-      <div class="hero-val-row">
-        <span class="hero-number mono err" data-testid="hero-primary-value">Errore</span>
-      </div>
-      <div class="hero-sub">Avvio non riuscito: consulta causa e log nella camera qui sotto.</div>
-    {:else}
-      <div class="hero-val-row">
-        <span class="hero-number mono muted" data-testid="hero-primary-value">Fermo</span>
-      </div>
-      <div class="hero-sub">Nessun motore in esecuzione · GPU a riposo.</div>
-    {/if}
-  </div>
 
-  <div class="hero-secondary">
-    <!-- Lettura prompt (Prefill) -->
-    <div class="sec-metric">
-      <span class="sec-lbl">
-        Lettura prompt
-        {#if (store.latestTick?.inference?.prefillTps ?? null) === null && lastPrefillTps !== null}
-          <span class="calc-tag">ultima richiesta</span>
-        {/if}
-        {#if isBasaltActive && store.latestTick?.inference?.prefillTps !== null && store.latestTick?.inference?.prefillTps !== undefined}
-          <span class="calc-tag" data-testid="basalt-prefill-mean-tag">media durante la lettura</span>
-        {/if}
-        {#if derivedSet.has('prefillTps') || derivedSet.has('requestsRunning') || derivedSet.has('requestsWaiting')}
-          <span class="calc-tag" data-testid="derived-tag-prefill">Calcolato</span>
-        {/if}
-      </span>
-      {#if store.latestTick?.inference?.prefillTps !== null && store.latestTick?.inference?.prefillTps !== undefined}
-        <span class="sec-val mono">{fmtInt(store.latestTick.inference.prefillTps)} tok/s</span>
-        <span class="sec-sub mono">
-          {#if store.latestTick.inference.requestsRunning !== null}
-            {store.latestTick.inference.requestsRunning} attive
-            {#if store.latestTick.inference.requestsWaiting !== null}
-              · {store.latestTick.inference.requestsWaiting} in coda
+      {#if store.runState.state === 'failed'}
+        <div class="fail" role="alert" data-testid="monitor-failed-panel">
+          <div class="hero" bind:this={heroEl}>
+            <div class="st">
+              <i class="dot err" aria-hidden="true"></i>
+              Errore avvio{#if store.runState.exitCode !== null}, codice di uscita {store.runState.exitCode}{/if}
+            </div>
+            <div class="w" data-testid="active-model-title">{failedModelName} non si è avviato</div>
+            <p>{store.runState.message}</p>
+          </div>
+
+          <div class="row" style="flex-wrap: wrap">
+            <button type="button" class="btn pri" onclick={retryFailedModel}>
+              Riprova avvio
+            </button>
+            <button type="button" class="btn" onclick={openFailedSettings}>
+              Apri le impostazioni del modello
+            </button>
+            <button type="button" class="btn plain" onclick={() => store.togglePopover('now')}>
+              Scegli un altro
+            </button>
+          </div>
+
+          {#if store.runState.logTail.length > 0}
+            <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+            <div
+              class="log"
+              style="max-width: 820px; max-height: 260px"
+              tabindex="0"
+              aria-label="Ultime righe del log"
+            >
+              {#each store.runState.logTail as line, idx (idx)}
+                {#if idx > 0}<br />{/if}
+                {#if /ERRORE|ERROR/i.test(line)}
+                  <em>{line}</em>
+                {:else}
+                  {line}
+                {/if}
+              {/each}
+            </div>
+          {/if}
+        </div>
+      {:else}
+        <div class="hero" role="status" aria-live="off" bind:this={heroEl}>
+          <div class="st" data-testid="run-state-pill">
+            <i class={['dot', phase.dot]} aria-hidden="true"></i>
+            {phase.label}
+          </div>
+
+          {#if heroMode === 'idle'}
+            <h1 class="w" data-testid="active-model-title">Nessun modello acceso</h1>
+            <p>{idleSummary}</p>
+            <div class="row" style="margin-top: 22px; flex-wrap: wrap">
+              {#if lastUsedModel}
+                <button
+                  type="button"
+                  class="btn pri big"
+                  onclick={() => void store.startModel(lastUsedModel.manifest.id)}
+                >
+                  <AppIcon name="play" size="sm" />Avvia {lastUsedModel.manifest.name}
+                </button>
+              {:else}
+                <button
+                  type="button"
+                  class="btn pri big"
+                  onclick={() => (store.activeView = 'library')}
+                >
+                  Apri la Libreria
+                </button>
+              {/if}
+              {#if store.externalEngines.length > 0}
+                <button
+                  type="button"
+                  class="btn big"
+                  onclick={() => void store.openExternalEngineDialog()}
+                >
+                  Motore esterno rilevato ({store.externalEngines.length})
+                </button>
+              {:else}
+                <button
+                  type="button"
+                  class="btn big"
+                  onclick={() => store.togglePopover('now')}
+                >
+                  Scegli un altro
+                </button>
+              {/if}
+            </div>
+          {:else if heroMode === 'decode'}
+            <div class="n num" data-testid="hero-primary-value">
+              {fmtDec(inf?.decodeTps)}<span>tok/s</span>
+              {@render calc(derivedList.includes('decodeTps'))}
+            </div>
+            <p class="num">
+              Picco {fmtDec(peakDecodeTps)}, media {fmtDec(avgDecodeTps)}
+            </p>
+          {:else if heroMode === 'prefill'}
+            {#if inf?.prefillProgress !== null && inf?.prefillProgress !== undefined}
+              <div class="n num" data-testid="hero-primary-value">
+                {Math.round(inf.prefillProgress * 100)}<span>%</span>
+                {@render calc(derivedList.includes('prefillProgress'))}
+              </div>
             {:else}
-              · coda non disponibile
+              <div class="w" data-testid="hero-primary-value">In corso</div>
             {/if}
+            <p class="num">{prefillSummary}</p>
+          {:else if heroMode === 'starting' && store.runState.state === 'starting'}
+            {#if store.runState.progress === null}
+              <div class="w" data-testid="active-model-title">Avvio in corso</div>
+              <div class="prog ind" aria-hidden="true"><i></i></div>
+              <p class="num">
+                {store.runState.phase}. Avvio da {fmtDec(elapsedStartSec)} s. Il motore non dice a che punto è
+              </p>
+            {:else}
+              <div class="n num" data-testid="hero-primary-value">
+                {Math.round(store.runState.progress * 100)}<span>%</span>
+              </div>
+              <div class="prog" aria-hidden="true">
+                <i style:width="{Math.max(0, Math.min(100, store.runState.progress * 100))}%"></i>
+              </div>
+              <p class="num">
+                {store.runState.phase}. Avvio da {fmtDec(elapsedStartSec)} s
+              </p>
+            {/if}
+          {:else if heroMode === 'stopping'}
+            <div class="w" data-testid="active-model-title">Arresto</div>
+            <p>In attesa che la VRAM si liberi.</p>
+          {:else if heroMode === 'ready-idle'}
+            <div class="w" data-testid="active-model-title">Pronto</div>
+            <p>Modello caricato e in attesa di richieste.</p>
           {:else}
-            Richieste: non disponibile da questo motore
+            <div class="w" data-testid="active-model-title">
+              {store.isExternalEngine ? 'Motore esterno' : 'In funzione'}
+            </div>
+            <p>
+              {#if inf}
+                Il motore non indica se sta leggendo il prompt o generando.
+              {:else}
+                Motore attivo, nessuna telemetria dal vivo.
+              {/if}
+            </p>
           {/if}
-        </span>
-      {:else if lastPrefillTps !== null}
-        <span class="sec-val mono" data-testid="last-prefill">{fmtInt(lastPrefillTps)} tok/s</span>
-      {:else if awaitingFirstRequest}
-        <span class="sec-unavail" data-testid="prefill-waiting">Arriva a fine richiesta</span>
-      {:else}
-        <span class="sec-unavail" title={engineStopped ? missingText : "Il motore attivo non espone la velocità di lettura del prompt"}>
-          {missingText}
-        </span>
-      {/if}
-    </div>
-
-    <!-- Primo token (TTFT) -->
-    <div class="sec-metric">
-      <span class="sec-lbl">
-        Primo token
-        {#if (store.latestTick?.inference?.ttftMs ?? null) === null && lastTtftMs !== null}
-          <span class="calc-tag">ultima richiesta</span>
-        {/if}
-        {#if derivedSet.has('ttftMs')}
-          <span class="calc-tag" data-testid="derived-tag-ttftMs">Calcolato</span>
-        {/if}
-      </span>
-      {#if store.latestTick?.inference?.ttftMs !== null && store.latestTick?.inference?.ttftMs !== undefined}
-        <span class="sec-val mono">{fmtDurationMs(store.latestTick.inference.ttftMs)}</span>
-        <span class="sec-sub mono">Tempo al primo token</span>
-      {:else if lastTtftMs !== null}
-        <span class="sec-val mono">{fmtDurationMs(lastTtftMs)}</span>
-      {:else}
-        <span class="sec-unavail" title={engineStopped ? missingText : "Il motore attivo non espone il tempo al primo token"}>
-          {missingText}
-        </span>
-      {/if}
-    </div>
-
-    <!-- Contesto attivo -->
-    <div class="sec-metric">
-      <span class="sec-lbl">
-        Contesto attivo
-        {#if derivedSet.has('contextUsed') || derivedSet.has('contextTotal')}
-          <span class="calc-tag" data-testid="derived-tag-context">Calcolato</span>
-        {/if}
-      </span>
-      {#if store.latestTick?.inference?.contextUsed !== null && store.latestTick?.inference?.contextUsed !== undefined}
-        <span class="sec-val mono">
-          {fmtInt(store.latestTick.inference.contextUsed)}
-          {#if store.latestTick.inference.contextTotal !== null}
-            <span class="sec-denom">/ {fmtContextShort(store.latestTick.inference.contextTotal)}</span>
+          {#if store.isExternalEngine && store.runState.state === 'ready'}
+            <p class="num ext-note" data-testid="external-note">
+              Rilevato fuori da Prefyre (PID {store.runState.pid}). Monitoraggio in sola lettura: Prefyre non lo chiude mai da sola.
+            </p>
           {/if}
-        </span>
-        <span class="sec-sub mono">
-          {#if store.latestTick.inference.contextTotal}
-            {Math.round((store.latestTick.inference.contextUsed / store.latestTick.inference.contextTotal) * 100)}% occupato
+        </div>
+
+        <div class="acts" bind:this={actsEl}>
+          {#if isReady && store.runState.state === 'ready'}
+            <button
+              type="button"
+              class="btn"
+              title="Copia endpoint: {store.activeEndpointUrl ?? ''}"
+              onclick={() => void store.copyEndpoint()}
+            >
+              <span class="hide-n num" style="font-weight: 450">127.0.0.1:{store.runState.port}</span>
+              <AppIcon name="copy" size="sm" />
+              <span class="vh">Copia endpoint</span>
+            </button>
+            <button type="button" class="btn" onclick={() => (store.activeView = 'chat')}>
+              Chat rapida
+            </button>
+            {#if store.isExternalEngine}
+              <button
+                type="button"
+                class="btn"
+                onclick={() => void store.openExternalEngineDialog()}
+              >
+                Opzioni motore esterno
+              </button>
+              <button
+                type="button"
+                class="btn pri"
+                onclick={() => void store.detachExternal()}
+              >
+                Scollega
+              </button>
+            {:else}
+              <div class="split-b">
+                {#if store.activeModel?.manifest.endpoint.anthropic && store.harnesses.find((h) => h.id === 'claude-code')?.installed !== false}
+                  <button
+                    type="button"
+                    class="btn pri"
+                    onclick={() =>
+                      openHarnessById('claude-code')}
+                  >
+                    Apri in Claude Code
+                  </button>
+                {:else}
+                  <button
+                    type="button"
+                    class="btn pri"
+                    onclick={() => store.togglePopover('hin')}
+                  >
+                    Apri in un harness
+                  </button>
+                {/if}
+                <button
+                  bind:this={hinBtnEl}
+                  type="button"
+                  class="btn pri"
+                  id="b-hin"
+                  aria-label="Scegli l’harness"
+                  title="Scegli l’harness"
+                  aria-haspopup="menu"
+                  aria-expanded={store.activePopover === 'hin'}
+                  onclick={() => store.togglePopover('hin')}
+                >
+                  <AppIcon name="updown" size="sm" />
+                </button>
+              </div>
+            {/if}
+          {:else if heroMode === 'starting'}
+            <button type="button" class="btn" onclick={() => void store.stopModel()}>
+              Annulla caricamento
+            </button>
+          {/if}
+        </div>
+      {/if}
+    </section>
+
+    {#if isReady}
+      <section aria-label="Metriche di inferenza dal vivo">
+        <dl class="facts">
+          <div>
+            <dt>Lettura prompt</dt>
+            {#if inf?.prefillTps !== null && inf?.prefillTps !== undefined}
+              <dd class="num">
+                {fmtInt(inf.prefillTps)}<small>tok/s</small>{#if derivedList.some((f) => f === 'prefillTps' || f === 'requestsRunning' || f === 'requestsWaiting')}<small title="Calcolato da Prefyre">calcolato</small>{/if}
+              </dd>
+              <dd class="sub num cut">{prefillMetaText}</dd>
+            {:else if lastPrefillReq}
+              <dd class="num" data-testid="last-prefill">
+                {fmtInt(lastPrefillReq.prefillTps)} <small>tok/s</small>{@render calc(lastPrefillReq.derived.includes('prefillTps'))}
+              </dd>
+              <dd class="sub num cut">ultima richiesta</dd>
+            {:else if awaitingFirstRequest}
+              <dd class="na" data-testid="prefill-waiting">Arriva a fine richiesta</dd>
+            {:else}
+              <dd class="na">{missingText}</dd>
+            {/if}
+          </div>
+
+          <div>
+            <dt>Primo token</dt>
+            {#if inf?.ttftMs !== null && inf?.ttftMs !== undefined}
+              <dd class="num">
+                {fmtDurationMs(inf.ttftMs)}{#if derivedList.includes('ttftMs')} <small title="Calcolato da Prefyre">calcolato</small>{/if}
+              </dd>
+              <dd class="sub num cut">tempo al primo token</dd>
+            {:else if lastTtftReq}
+              <dd class="num">
+                {fmtDurationMs(lastTtftReq.ttftMs)}{@render calc(lastTtftReq.derived.includes('ttftMs'))}
+              </dd>
+              <dd class="sub num cut">ultima richiesta</dd>
+            {:else if awaitingFirstRequest}
+              <dd class="na">Arriva a fine richiesta</dd>
+            {:else}
+              <dd class="na">{missingText}</dd>
+            {/if}
+          </div>
+
+          <div>
+            <dt>Contesto attivo</dt>
+            {#if inf?.contextUsed !== null && inf?.contextUsed !== undefined}
+              <dd class="num">
+                {fmtInt(inf.contextUsed)}{#if inf.contextTotal} <small>di {fmtContextShort(inf.contextTotal)}</small>{/if}{@render calc(derivedList.includes('contextUsed') || derivedList.includes('contextTotal'))}
+              </dd>
+              {#if inf.contextTotal}
+                <dd class="sub num cut">
+                  {Math.round((inf.contextUsed / inf.contextTotal) * 100)}% occupato
+                </dd>
+              {/if}
+            {:else}
+              <dd class="na">{missingText}</dd>
+            {/if}
+          </div>
+
+          <div>
+            <dt>Bozza MTP</dt>
+            {#if inf?.draftAcceptance !== null && inf?.draftAcceptance !== undefined}
+              <dd class="num">{fmtPct(inf.draftAcceptance)} <small>accettati</small>{@render calc(derivedList.includes('draftAcceptance'))}</dd>
+              <dd class="sub num cut">
+                {Math.round((1 - inf.draftAcceptance) * 100)}% scartati
+              </dd>
+            {:else if isBasaltActive && inf?.activity && inf.activity !== 'decode'}
+              <dd class="na">Si misura durante il decode</dd>
+            {:else}
+              <dd class="na">{missingText}</dd>
+            {/if}
+          </div>
+        </dl>
+      </section>
+    {/if}
+
+    <div class="lower single" style={isReady ? undefined : 'padding-top: 16px'}>
+      <section class={['grp pc wide', !gpu && 'no-gpu']} aria-label="Stato hardware">
+        <div class="row">
+          <h2 class="grow">Questo PC</h2>
+          {#if experts?.hitRate !== null && experts?.hitRate !== undefined}
+            <span class="sub num" title="Quota di esperti già pronti quando servono">
+              Esperti MoE, hit {fmtPct(experts.hitRate, 1)}
+            </span>
+          {/if}
+          {#if gpu}
+            <span class="sub" data-testid="gpu-throttle-status">
+              {gpu.throttle ?? 'Nessun rallentamento'}
+            </span>
+          {/if}
+        </div>
+        <ul>
+          {#if gpu}
+            <li>
+              <span>VRAM</span>
+              <div class="bar" aria-hidden="true">
+                <i style:width="{Math.round(vramRatio * 100)}%"></i>
+              </div>
+              <span class="num">
+                {gpu.vramUsedBytes !== null && gpu.vramTotalBytes !== null
+                  ? `${fmtDec(gpu.vramUsedBytes / 1024 ** 3)} di ${fmtGb(gpu.vramTotalBytes)}`
+                  : 'Non disp.'}
+              </span>
+              <span class="sub num">{vramSub}</span>
+            </li>
+            <li>
+              <span>GPU</span>
+              <div class="bar" aria-hidden="true">
+                <i style:width="{Math.round((gpu.utilPct ?? 0))}%"></i>
+              </div>
+              <span class="num">{gpu.tempC !== null ? `${gpu.tempC} °C` : 'Non disp.'}</span>
+              <span class="sub num">
+                {gpuSubBase}{#if gpu.coreMhz !== null && gpuSubBase !== 'Non disp.'}<span class="hide-n">{` · ${fmtInt(gpu.coreMhz)} MHz`}</span>{/if}
+              </span>
+            </li>
           {:else}
-            Limite contesto non esposto
+            <li>
+              <span>GPU</span>
+              <span class="dim" style="grid-column: 2 / 4">GPU NVIDIA non rilevata</span>
+            </li>
           {/if}
-        </span>
-      {:else}
-        <span class="sec-unavail" title={engineStopped ? missingText : "Il motore attivo non espone l'occupazione del contesto"}>
-          {missingText}
-        </span>
-      {/if}
-    </div>
-
-    <!-- Bozza MTP (Fix #5: una sola dicitura intera, zero ripetizioni "Non disp.") -->
-    <div class="sec-metric">
-      <span class="sec-lbl">
-        Bozza MTP
-        {#if derivedSet.has('draftAcceptance')}
-          <span class="calc-tag" data-testid="derived-tag-draftAcceptance">Calcolato</span>
-        {/if}
-      </span>
-      {#if store.latestTick?.inference?.draftAcceptance !== null && store.latestTick?.inference?.draftAcceptance !== undefined}
-        <span class="sec-val mono">{fmtPct(store.latestTick.inference.draftAcceptance)}</span>
-        <span class="sec-sub mono">
-          Accettati · {Math.round((1 - store.latestTick.inference.draftAcceptance) * 100)}% scartati
-        </span>
-      {:else}
-        <span class="sec-unavail" title={engineStopped ? missingText : "La decodifica speculativa MTP non è esposta da questo motore"}>
-          {missingText}
-        </span>
-      {/if}
-    </div>
-  </div>
-</section>
-
-<!-- PROTAGONISTA: CAMERA DI FLUSSO WEBGL2 -->
-<FlowChamber
-  theme={store.activeTheme}
-  runState={store.runState}
-  tick={store.latestTick}
-  history={store.history}
-  reducedMotion={store.reducedMotion}
-  hidden={store.pageHidden}
-  onRetryModel={store.runState.state === 'failed'
-    ? () => {
-        if (store.runState.state === 'failed') void store.startModel(store.runState.modelId);
-      }
-    : undefined}
-/>
-
-<!-- FASCIA HARDWARE LINEARE (4 COLONNE SENZA CARD) -->
-<section class="hw-strip" aria-label="Stato hardware">
-  <div class="hw-col">
-    <div class="hw-top">
-      <span class="hw-lbl">{gpuLabel}</span>
-      {#if store.latestTick?.gpu?.vramUsedBytes !== null && store.latestTick?.gpu?.vramUsedBytes !== undefined && store.latestTick?.gpu?.vramTotalBytes !== null && store.latestTick?.gpu?.vramTotalBytes !== undefined}
-        <span class="hw-val mono">
-          {fmtGb(store.latestTick.gpu.vramUsedBytes)} / {fmtGb(store.latestTick.gpu.vramTotalBytes)}
-        </span>
-      {/if}
-    </div>
-    <div class="hw-bar">
-      <div class="hw-bar-fill decode" style:transform="scaleX({vramRatio ?? 0})"></div>
-    </div>
-    <div class="hw-sub mono" data-testid="gpu-throttle-status">
-      {#if vramRatio !== null && store.latestTick?.gpu}
-        {Math.round(vramRatio * 100)}% allocata · {store.latestTick.gpu.throttle ?? 'Nessun rallentamento'}
-      {:else if store.latestTick?.gpu}
-        VRAM non disponibile · {store.latestTick.gpu.throttle ?? 'Nessun rallentamento'}
-      {:else}
-        GPU NVIDIA non rilevata
-      {/if}
+          <li>
+            <span>RAM</span>
+            <div class="bar" aria-hidden="true">
+              <i style:width="{Math.round(ramRatio * 100)}%"></i>
+            </div>
+            <span class="num">
+              {sys
+                ? `${fmtDec(sys.ramUsedBytes / 1024 ** 3)} di ${fmtGb(sys.ramTotalBytes)}`
+                : 'Non disp.'}
+            </span>
+            <span class="sub num">
+              {#if sys}
+                CPU {fmtDec(sys.cpuPct)}% · lettura SSD {fmtDiskSpeed(sys.diskReadBytesPerSec)}
+              {:else}
+                Non disp.
+              {/if}
+            </span>
+          </li>
+        </ul>
+      </section>
     </div>
   </div>
 
-  <div class="hw-col">
-    <div class="hw-top">
-      <span class="hw-lbl">Termica e potenza</span>
-      {#if store.latestTick?.gpu?.tempC !== null && store.latestTick?.gpu?.tempC !== undefined}
-        <span class="hw-val mono">
-          {store.latestTick.gpu.tempC} °C
-          {#if store.latestTick.gpu.powerW !== null}
-            · {Math.round(store.latestTick.gpu.powerW)} W
-          {/if}
+  <InspectorPane {store} />
+</div>
+
+{#if store.activePopover === 'hin'}
+  <!-- svelte-ignore a11y_interactive_supports_focus -->
+  <div
+    bind:this={hinPopEl}
+    class="pop menu"
+    role="menu"
+    aria-label="Scegli l’harness"
+    style={hinPopStyle}
+    onkeydown={handleHinKeyDown}
+  >
+    {#each store.harnesses as h (h.id)}
+      <button
+        type="button"
+        class="mi"
+        role="menuitem"
+        disabled={!h.installed}
+        onclick={() => {
+          store.closePopover();
+          void store.openHarness(h);
+        }}
+      >
+        <AppIcon name={harnessIcon(h)} size="sm" />
+        <span>{h.name}</span>
+        <span class="end">
+          {!h.installed
+            ? 'Non installato'
+            : h.localModels === 'unsupported'
+            ? 'Modelli propri'
+            : h.configuredForModelId
+              ? 'Collegato'
+              : ''}
         </span>
-      {/if}
-    </div>
-    <div class="hw-bar">
-      <div
-        class="hw-bar-fill prefill"
-        style:transform="scaleX({store.latestTick?.gpu?.utilPct !== null && store.latestTick?.gpu?.utilPct !== undefined ? store.latestTick.gpu.utilPct / 100 : 0})"
-      ></div>
-    </div>
-    <div class="hw-sub mono">
-      {#if store.latestTick?.gpu}
-        GPU {store.latestTick.gpu.utilPct !== null ? `${store.latestTick.gpu.utilPct}%` : 'n/d'}
-        · Ventola {store.latestTick.gpu.fanPct !== null ? `${store.latestTick.gpu.fanPct}%` : 'n/d'}
-        · {store.latestTick.gpu.coreMhz !== null ? `${store.latestTick.gpu.coreMhz} MHz` : 'n/d'}
-      {:else}
-        Telemetria NVML non disponibile
-      {/if}
-    </div>
+      </button>
+    {/each}
   </div>
-
-  <div class="hw-col">
-    <div class="hw-top">
-      <span class="hw-lbl">Esperti MoE</span>
-      {#if store.latestTick?.experts?.hitRate !== null && store.latestTick?.experts?.hitRate !== undefined}
-        <span class="hw-val mono">Hit {fmtPct(store.latestTick.experts.hitRate, 1)}</span>
-      {/if}
-    </div>
-    <div class="hw-bar">
-      <div
-        class="hw-bar-fill ok"
-        style:transform="scaleX({store.latestTick?.experts?.hitRate ?? 0})"
-      ></div>
-    </div>
-    <div class="hw-sub" title="Distribuzione degli esperti MoE tra VRAM, RAM e SSD">
-      {#if store.latestTick?.experts}
-        <span class="mono">
-          VRAM {fmtGb(store.latestTick.experts.vramBytes)} · RAM {fmtGb(store.latestTick.experts.ramBytes)} · SSD {fmtGb(store.latestTick.experts.diskBytes)}
-        </span>
-      {:else}
-        {missingText}
-      {/if}
-    </div>
-  </div>
-
-  <div class="hw-col">
-    <div class="hw-top">
-      <span class="hw-lbl">Sistema e SSD</span>
-      {#if store.latestTick}
-        <span class="hw-val mono">
-          {fmtGb(store.latestTick.system.ramUsedBytes)} / {fmtGb(store.latestTick.system.ramTotalBytes)}
-        </span>
-      {/if}
-    </div>
-    <div class="hw-bar">
-      <div class="hw-bar-fill decode" style:transform="scaleX({ramRatio ?? 0})"></div>
-    </div>
-    <div class="hw-sub mono">
-      {#if store.latestTick}
-        CPU {fmtDec(store.latestTick.system.cpuPct)}% ·
-        SSD {store.latestTick.system.diskReadBytesPerSec !== null ? fmtDiskSpeed(store.latestTick.system.diskReadBytesPerSec) : 'non disponibile'}
-      {:else}
-        In attesa di telemetria di sistema
-      {/if}
-    </div>
-  </div>
-</section>
-
-<!-- DETTAGLI TECNICI APRIBILI (con vista Motore per Basalt) -->
-<TechDetailsDock
-  open={store.detailsOpen}
-  activeTab={store.activeDockTab}
-  onSelectTab={(t) => (store.activeDockTab = t)}
-  onToggleOpen={() => (store.detailsOpen = !store.detailsOpen)}
-  requests={store.requests}
-  buildInfo={store.buildInfo}
-  activeModel={store.inspectedModel}
-  engineRunning={!engineStopped}
-  logs={store.logs}
-  tick={store.latestTick}
-  engineRecords={store.engineRecords}
-  expertMap={store.expertMap}
-  expertMapError={store.sectionErrors.expertMap?.message ?? null}
-  onRefreshExpertMap={() => void store.loadExpertMapIfAllowed(false)}
-  onSaveModelSettings={(id, next) => store.saveModelSettings(id, next)}
-  onRestoreModelSettings={(id) => store.restoreModelSettings(id)}
-/>
-
-<style>
-  .stage-header {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 16px;
-    flex-shrink: 0;
-  }
-
-  .model-identity {
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-
-  .title-row {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    flex-wrap: wrap;
-  }
-
-  .model-title {
-    margin: 0;
-    font-size: 29px;
-    font-weight: 700;
-    line-height: 1.1;
-    letter-spacing: -0.025em;
-  }
-
-  .state-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 3.5px 10px;
-    border-radius: 999px;
-    font-size: 12px;
-    font-weight: 600;
-    border: 1px solid var(--border-strong);
-    background: var(--bg-surface);
-    color: var(--ink-secondary);
-  }
-  .pill-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: var(--ink-muted);
-  }
-  .state-pill.decode {
-    border-color: var(--accent-decode);
-    background: var(--accent-decode-soft);
-    color: var(--ink-primary);
-  }
-  .state-pill.decode .pill-dot {
-    background: var(--accent-decode);
-  }
-  .state-pill.prefill {
-    border-color: var(--accent-prefill);
-    background: var(--accent-prefill-soft);
-    color: var(--ink-primary);
-  }
-  .state-pill.prefill .pill-dot {
-    background: var(--accent-prefill);
-  }
-  .state-pill.starting {
-    border-color: var(--accent-decode);
-    color: var(--ink-primary);
-  }
-  .state-pill.starting .pill-dot {
-    background: var(--accent-decode);
-  }
-  .state-pill.ready-idle {
-    border-color: var(--accent-ok);
-    color: var(--ink-primary);
-  }
-  .state-pill.ready-idle .pill-dot {
-    background: var(--accent-ok);
-  }
-  .state-pill.stopping {
-    border-color: var(--accent-warn);
-    background: var(--accent-warn-soft);
-    color: var(--accent-warn-ink);
-  }
-  .state-pill.stopping .pill-dot {
-    background: var(--accent-warn);
-  }
-  .state-pill.failed {
-    border-color: var(--accent-err);
-    background: var(--accent-err-soft);
-    color: var(--accent-err-ink);
-  }
-  .state-pill.failed .pill-dot {
-    background: var(--accent-err);
-  }
-
-  .meta-line {
-    margin: 0;
-    font-size: 12.5px;
-    color: var(--ink-secondary);
-  }
-
-  .header-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-shrink: 0;
-    flex-wrap: wrap;
-  }
-
-  .btn-outline,
-  .btn-primary,
-  .btn-danger,
-  .btn-outline-sm {
-    padding: 7px 13px;
-    border-radius: var(--radius-sm);
-    font-size: 12.5px;
-    font-weight: 600;
-    cursor: pointer;
-    text-decoration: none;
-    white-space: nowrap;
-    transition: opacity var(--dur-fast) var(--ease-spring), background var(--dur-fast) var(--ease-spring);
-  }
-  .btn-outline,
-  .btn-outline-sm {
-    border: 1px solid var(--border-strong);
-    background: var(--bg-surface);
-    color: var(--ink-primary);
-  }
-  .btn-outline:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
-  .btn-outline-sm {
-    padding: 4px 10px;
-    font-size: 12px;
-  }
-  .btn-outline:hover:not(:disabled),
-  .btn-outline-sm:hover {
-    background: var(--bg-surface-2);
-  }
-  .btn-primary {
-    border: none;
-    background: var(--accent-decode);
-    color: var(--accent-decode-ink);
-  }
-  .btn-primary:hover {
-    opacity: 0.92;
-  }
-  .btn-danger {
-    border: 1px solid var(--accent-err);
-    background: var(--accent-err-soft);
-    color: var(--accent-err-ink);
-  }
-
-  .external-banner {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 9px 14px;
-    border-radius: var(--radius-md);
-    border: 1px solid var(--accent-warn);
-    background: var(--accent-warn-soft);
-    color: var(--accent-warn-ink);
-    font-size: 12.5px;
-    flex-shrink: 0;
-  }
-  .ext-banner-btns {
-    display: flex;
-    gap: 8px;
-    flex-shrink: 0;
-  }
-
-  /* HERO STRIP */
-  .hero-strip {
-    display: flex;
-    align-items: flex-end;
-    justify-content: space-between;
-    gap: 24px;
-    flex-shrink: 0;
-  }
-
-  .hero-primary {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    flex-shrink: 0;
-    min-width: 240px;
-  }
-
-  /* Fix 6c: unità tok/s ben accostata al numero (niente min-width che la stacca!) */
-  .hero-val-row {
-    display: inline-flex;
-    align-items: baseline;
-    gap: 5px;
-  }
-
-  .hero-number {
-    font-size: 54px;
-    font-weight: 600;
-    line-height: 0.98;
-    letter-spacing: -0.03em;
-  }
-  .hero-number.err {
-    color: var(--accent-err-ink);
-  }
-  .hero-number.muted {
-    color: var(--ink-secondary);
-  }
-  .hero-number.ready {
-    color: var(--accent-ok);
-  }
-
-  .hero-unavail {
-    font-size: 18px;
-    font-weight: 600;
-    color: var(--ink-secondary);
-    line-height: 1.25;
-  }
-
-  .hero-unit {
-    font-size: 16px;
-    color: var(--ink-secondary);
-    font-weight: 500;
-  }
-
-  .hero-sub {
-    font-size: 12.5px;
-    color: var(--ink-secondary);
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-
-  .calc-tag {
-    font-family: var(--font-ui);
-    font-size: 10.5px;
-    font-weight: 600;
-    padding: 1px 6px;
-    border-radius: 3px;
-    border: 1px solid var(--border-strong);
-    color: var(--ink-secondary);
-  }
-
-  .hero-secondary {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(145px, 1fr));
-    gap: 0;
-    flex: 1 1 auto;
-    max-width: 920px;
-  }
-
-  .sec-metric {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    padding: 0 16px;
-    border-left: 1px solid var(--border-hairline);
-    min-width: 0;
-  }
-
-  .sec-lbl {
-    font-size: 12px;
-    color: var(--ink-secondary);
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
-  }
-
-  .sec-val {
-    font-size: 21px;
-    font-weight: 600;
-    line-height: 1.15;
-    color: var(--ink-primary);
-    white-space: nowrap;
-  }
-
-  /* Fix #5: dicitura completa senza troncamento né ripetizione */
-  .sec-unavail {
-    font-size: 12px;
-    line-height: 1.35;
-    color: var(--ink-muted);
-    padding-top: 2px;
-  }
-
-  .sec-denom {
-    font-size: 13px;
-    color: var(--ink-muted);
-    font-weight: 400;
-  }
-
-  .sec-sub {
-    font-size: 11.5px;
-    color: var(--ink-muted);
-    line-height: 1.3;
-  }
-
-  /* HARDWARE STRIP */
-  .hw-strip {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 18px;
-    flex-shrink: 0;
-  }
-
-  .hw-col {
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-    min-width: 0;
-  }
-
-  .hw-top {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 8px;
-    font-size: 12.5px;
-  }
-
-  .hw-lbl {
-    color: var(--ink-secondary);
-    font-weight: 600;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .hw-val {
-    color: var(--ink-primary);
-    font-weight: 600;
-    white-space: nowrap;
-    flex-shrink: 0;
-  }
-
-  .hw-bar {
-    height: 4px;
-    background: var(--border-hairline);
-    border-radius: 2px;
-    overflow: hidden;
-  }
-
-  .hw-bar-fill {
-    height: 100%;
-    transform-origin: left center;
-    transition: transform var(--dur-base) var(--ease-spring);
-  }
-  .hw-bar-fill.decode {
-    background: var(--accent-decode);
-  }
-  .hw-bar-fill.prefill {
-    background: var(--accent-prefill);
-  }
-  .hw-bar-fill.ok {
-    background: var(--accent-ok);
-  }
-
-  .hw-sub {
-    font-size: 11.5px;
-    color: var(--ink-muted);
-    line-height: 1.35;
-  }
-
-  /* Finestra media, con la libreria a fianco: le quattro colonne sono strette */
-  @media (min-width: 1321px) and (max-width: 1800px) {
-    .hero-secondary {
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-    }
-    .sec-metric {
-      padding: 0 10px;
-    }
-    .sec-val {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: baseline;
-      column-gap: 4px;
-      white-space: normal;
-      font-size: 18px;
-    }
-    .hw-top {
-      flex-direction: column;
-      align-items: flex-start;
-      gap: 1px;
-    }
-  }
-
-  @media (max-width: 1320px) {
-    .stage-header {
-      flex-direction: column;
-      gap: 8px;
-    }
-
-    .model-title {
-      font-size: 20px;
-    }
-
-    .meta-line {
-      font-size: 11.5px;
-    }
-
-    .hero-strip {
-      flex-direction: column;
-      align-items: stretch;
-      gap: 8px;
-    }
-
-    .hero-primary {
-      flex-direction: row;
-      align-items: baseline;
-      justify-content: space-between;
-      min-width: 0;
-    }
-
-    .hero-number {
-      font-size: 32px;
-    }
-
-    .hero-secondary {
-      max-width: none;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-    }
-
-    .sec-metric {
-      padding: 0 8px;
-    }
-    .sec-metric:first-child {
-      padding-left: 0;
-      border-left: none;
-    }
-
-    .sec-val {
-      font-size: 14px;
-    }
-
-    .sec-unavail {
-      font-size: 10.5px;
-    }
-
-    .sec-sub {
-      display: none;
-    }
-
-    .hw-strip {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 10px 14px;
-    }
-  }
-</style>
+{/if}

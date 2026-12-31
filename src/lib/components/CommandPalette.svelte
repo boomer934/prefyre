@@ -1,15 +1,17 @@
 <script lang="ts">
   import type { HarnessInfo, ModelEntry } from '../contract';
   import { engineLabel } from '../format';
-  import { THEME_PRESETS } from '../themes';
   import type { NavView } from '../state/appState.svelte';
+  import { resolvePresetTheme, THEME_PRESETS } from '../themes';
   import { focusTrap } from '../utils/focusTrap';
+  import AppIcon, { type IconName } from './AppIcon.svelte';
 
   interface CommandItem {
     id: string;
     label: string;
     category: string;
     hint: string;
+    icon: IconName;
     run: () => void;
   }
 
@@ -19,7 +21,6 @@
     harnesses: HarnessInfo[];
     isExternalActive: boolean;
     hasActiveModel: boolean;
-    /** modello pronto adesso, o null: la prova di velocità parte solo su questo */
     activeModelId: string | null;
     onClose: () => void;
     onStartModel: (id: string) => void;
@@ -57,49 +58,74 @@
   let query = $state('');
   let activeIndex = $state(0);
 
+  function harnessIcon(h: HarnessInfo): IconName {
+    if (h.mode === 'window') return 'win';
+    if (h.id === 'deepseek-harness') return 'globe';
+    return 'term';
+  }
+
   const items = $derived.by<CommandItem[]>(() => {
-    const base: CommandItem[] = [
-      // Navigazione schermate
-      { id: 'nav-monitor', label: 'Vai a Monitoraggio', category: 'Schermate', hint: 'Camera live', run: () => onNavigate('monitor') },
-      { id: 'nav-library', label: 'Vai a Libreria modelli', category: 'Schermate', hint: `${models.length} profili`, run: () => onNavigate('library') },
-      { id: 'nav-harnesses', label: 'Vai a Harness e terminali', category: 'Schermate', hint: `${harnesses.length} harness`, run: () => onNavigate('harnesses') },
-      { id: 'nav-bench', label: 'Vai a Prove di velocità', category: 'Schermate', hint: 'Benchmark', run: () => onNavigate('bench') },
-      { id: 'nav-chat', label: 'Vai a Chat rapida', category: 'Schermate', hint: 'Prova modello', run: () => onNavigate('chat') },
-      { id: 'nav-settings', label: 'Vai a Impostazioni', category: 'Schermate', hint: 'Preferenze', run: () => onNavigate('settings') },
+    const activeModel = activeModelId
+      ? models.find((m) => m.manifest.id === activeModelId) ?? null
+      : null;
 
-      // Azioni rapide
-      { id: 'act-themes', label: 'Apri selettore temi e gradienti', category: 'Azioni', hint: 'Aspetto', run: onOpenThemes },
-      { id: 'act-copy', label: 'Copia endpoint locale', category: 'Azioni', hint: 'Appunti', run: onCopyEndpoint },
-      { id: 'act-ext', label: 'Gestisci motori esterni rilevati', category: 'Azioni', hint: 'Sola lettura', run: onOpenExternalDialog },
-    ];
+    const base: CommandItem[] = [];
 
-    // Blocker 4: mai "Ferma" diretto su motore esterno!
     if (isExternalActive) {
       base.push({
         id: 'act-detach',
         label: 'Scollega motore esterno (senza chiuderlo)',
         category: 'Motore',
         hint: 'Sola lettura',
+        icon: 'x',
         run: onDetachExternal,
       });
     } else if (hasActiveModel) {
       base.push({
         id: 'act-stop',
-        label: 'Ferma il modello attivo',
+        label: activeModel ? `Ferma ${activeModel.manifest.name}` : 'Ferma il modello attivo',
         category: 'Motore',
         hint: 'Arresto',
+        icon: 'stop',
         run: onStopModel,
       });
     }
 
-    // La prova parte solo sul modello attivo: nessun modello scelto al posto dell'utente
-    const benchTarget = models.find((m) => m.manifest.id === activeModelId && m.startable);
+    base.push(
+      {
+        id: 'act-copy',
+        label: 'Copia endpoint locale',
+        category: 'Azioni',
+        hint: 'Appunti',
+        icon: 'copy',
+        run: onCopyEndpoint,
+      },
+      {
+        id: 'act-themes',
+        label: 'Apri selettore temi e gradienti',
+        category: 'Azioni',
+        hint: 'Aspetto',
+        icon: 'sun',
+        run: onOpenThemes,
+      },
+      {
+        id: 'act-ext',
+        label: 'Gestisci motori esterni rilevati',
+        category: 'Azioni',
+        hint: 'Sola lettura',
+        icon: 'gear',
+        run: onOpenExternalDialog,
+      },
+    );
+
+    const benchTarget = activeModel?.startable ? activeModel : null;
     if (benchTarget) {
       base.push({
         id: 'act-bench',
         label: `Esegui prova di velocità (${benchTarget.manifest.name})`,
-        category: 'Velocità',
-        hint: 'Benchmark',
+        category: 'Azioni',
+        hint: 'Velocità',
+        icon: 'gauge',
         run: () => {
           onNavigate('bench');
           onRunBench(benchTarget.manifest.id);
@@ -107,48 +133,63 @@
       });
     }
 
-    // Modelli avviabili
+    base.push(
+      { id: 'nav-monitor', label: 'Vai a Monitoraggio', category: 'Schermate', hint: '', icon: 'pulse', run: () => onNavigate('monitor') },
+      { id: 'nav-library', label: 'Vai a Libreria', category: 'Schermate', hint: '', icon: 'lib', run: () => onNavigate('library') },
+      { id: 'nav-harnesses', label: 'Vai a Harness', category: 'Schermate', hint: '', icon: 'term', run: () => onNavigate('harnesses') },
+      { id: 'nav-bench', label: 'Vai a Velocità', category: 'Schermate', hint: '', icon: 'gauge', run: () => onNavigate('bench') },
+      { id: 'nav-chat', label: 'Vai a Chat rapida', category: 'Schermate', hint: '', icon: 'chat', run: () => onNavigate('chat') },
+      { id: 'nav-settings', label: 'Vai a Impostazioni', category: 'Schermate', hint: '', icon: 'gear', run: () => onNavigate('settings') },
+    );
+
     for (const m of models) {
-      if (!m.startable) continue;
+      if (!m.startable || m.manifest.id === activeModelId) continue;
       base.push({
         id: `start-${m.manifest.id}`,
         label: `Avvia ${m.manifest.name}`,
         category: 'Modelli',
         hint: engineLabel(m.manifest.engine),
+        icon: 'play',
         run: () => onStartModel(m.manifest.id),
       });
     }
 
-    // Harness
     for (const h of harnesses) {
       base.push({
         id: `harness-${h.id}`,
         label: `Apri ${h.name}`,
         category: 'Harness',
         hint: h.mode === 'window' ? 'Finestra' : 'Terminale',
+        icon: harnessIcon(h),
         run: () => onOpenHarness(h),
       });
     }
 
-    // Temi
     for (const t of THEME_PRESETS) {
       base.push({
         id: `theme-${t.id}`,
         label: `Tema: ${t.name}`,
         category: 'Temi',
-        hint: t.polarity === 'light' ? 'Chiaro' : 'Scuro',
+        hint: resolvePresetTheme(t.id).polarity === 'light' ? 'Chiaro' : 'Scuro',
+        icon: 'sun',
         run: () => onSelectTheme(t.id),
       });
     }
 
     const q = query.trim().toLowerCase();
-    if (!q) return base.slice(0, 18);
-    return base.filter(
-      (i) =>
-        i.label.toLowerCase().includes(q) ||
-        i.category.toLowerCase().includes(q) ||
-        i.hint.toLowerCase().includes(q),
-    );
+    if (!q) return base;
+    return base.filter((i) => `${i.category} ${i.label} ${i.hint}`.toLowerCase().includes(q));
+  });
+
+  const groupedItems = $derived.by(() => {
+    const out: Array<{ item: CommandItem; index: number; showHeading: boolean }> = [];
+    let lastCategory = '';
+    items.forEach((item, index) => {
+      const showHeading = item.category !== lastCategory;
+      lastCategory = item.category;
+      out.push({ item, index, showHeading });
+    });
+    return out;
   });
 
   $effect(() => {
@@ -164,6 +205,12 @@
     }
   });
 
+  function scrollActiveIntoView(): void {
+    const active = items[activeIndex];
+    if (!active) return;
+    document.getElementById(`cmd-opt-${active.id}`)?.scrollIntoView({ block: 'nearest' });
+  }
+
   function runSelected(): void {
     const chosen = items[activeIndex];
     if (!chosen) return;
@@ -174,16 +221,22 @@
   function handleInputKeyDown(e: KeyboardEvent): void {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
-      activeIndex = items.length > 0 ? (activeIndex + 1) % items.length : 0;
+      if (items.length === 0) return;
+      activeIndex = (activeIndex + 1) % items.length;
+      scrollActiveIntoView();
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      activeIndex = items.length > 0 ? (activeIndex - 1 + items.length) % items.length : 0;
+      if (items.length === 0) return;
+      activeIndex = (activeIndex - 1 + items.length) % items.length;
+      scrollActiveIntoView();
     } else if (e.key === 'Home') {
       e.preventDefault();
       activeIndex = 0;
+      scrollActiveIntoView();
     } else if (e.key === 'End') {
       e.preventDefault();
       activeIndex = Math.max(0, items.length - 1);
+      scrollActiveIntoView();
     } else if (e.key === 'Enter') {
       e.preventDefault();
       runSelected();
@@ -196,193 +249,67 @@
 
 {#if open}
   <div
-    class="cmd-backdrop"
+    class="scrim top"
     role="presentation"
     onclick={(e) => {
       if (e.target === e.currentTarget) onClose();
     }}
   >
     <div
-      class="cmd-dialog"
+      class="sheet cmd"
       role="dialog"
       aria-modal="true"
-      aria-label="Tavolozza comandi"
+      aria-label="Comandi rapidi"
       data-testid="command-palette"
       {@attach focusTrap(() => ({ active: open, onEscape: onClose }))}
     >
-      <div class="cmd-input-wrap">
+      <div class="cmd-q">
+        <AppIcon name="search" />
         <input
+          id="cmd-q"
           data-autofocus
           type="text"
           role="combobox"
+          aria-label="Cerca un comando"
           aria-expanded="true"
-          aria-controls="cmd-listbox"
+          aria-controls="cmd-l"
           aria-activedescendant={items[activeIndex] ? `cmd-opt-${items[activeIndex].id}` : undefined}
-          class="cmd-input"
           bind:value={query}
-          placeholder="Cerca schermate, modelli, temi, harness o prove di velocità..."
+          placeholder="Cerca schermate, modelli, harness e temi"
           onkeydown={handleInputKeyDown}
         />
-        <kbd class="cmd-esc">Esc</kbd>
       </div>
 
-      <div class="cmd-list" id="cmd-listbox" role="listbox" aria-label="Risultati comandi">
-        {#each items as item, idx (item.id)}
+      <div class="cmd-l" id="cmd-l" role="listbox" aria-label="Comandi">
+        {#each groupedItems as entry (entry.item.id)}
+          {#if entry.showHeading}
+            <h3 role="presentation">{entry.item.category}</h3>
+          {/if}
           <button
             type="button"
-            id="cmd-opt-{item.id}"
+            class="mi"
+            id="cmd-opt-{entry.item.id}"
             role="option"
-            aria-selected={idx === activeIndex}
-            class={['cmd-row', idx === activeIndex && 'active']}
-            onmouseenter={() => (activeIndex = idx)}
+            tabindex="-1"
+            aria-selected={entry.index === activeIndex}
+            onmouseenter={() => (activeIndex = entry.index)}
             onclick={() => {
-              item.run();
+              entry.item.run();
               onClose();
             }}
           >
-            <span class="cmd-main">
-              <span class="cmd-cat">{item.category}</span>
-              <span class="cmd-lbl" title={item.label}>{item.label}</span>
-            </span>
-            <span class="cmd-hint mono">{item.hint}</span>
+            <AppIcon name={entry.item.icon} />
+            <span class="cut">{entry.item.label}</span>
+            {#if entry.item.hint}
+              <span class="end">{entry.item.hint}</span>
+            {/if}
           </button>
+        {:else}
+          <p class="dim" style="padding: 26px; text-align: center">
+            Nessun comando corrispondente a “{query}”.
+          </p>
         {/each}
-        {#if items.length === 0}
-          <p class="cmd-empty">Nessun comando corrispondente a "{query}".</p>
-        {/if}
       </div>
-
-      <footer class="cmd-foot">
-        <span>↑ ↓ sposta · Invio esegui · Esc chiudi</span>
-        <span class="mono">{items.length} risultati</span>
-      </footer>
     </div>
   </div>
 {/if}
-
-<style>
-  .cmd-backdrop {
-    position: fixed;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.56);
-    backdrop-filter: blur(4px);
-    display: flex;
-    align-items: flex-start;
-    justify-content: center;
-    padding-top: 10vh;
-    z-index: 70;
-  }
-
-  .cmd-dialog {
-    width: min(620px, calc(100vw - 32px));
-    background: var(--bg-surface-2);
-    border: 1px solid var(--border-strong);
-    border-radius: 10px;
-    overflow: hidden;
-    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.48);
-  }
-
-  .cmd-input-wrap {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 0 12px 0 0;
-    border-bottom: 1px solid var(--border-hairline);
-  }
-
-  .cmd-input {
-    width: 100%;
-    padding: 13px 16px;
-    border: none;
-    background: transparent;
-    color: var(--ink-primary);
-    font-size: 14px;
-    outline: none;
-  }
-
-  .cmd-esc {
-    font-family: var(--font-mono);
-    font-size: 11px;
-    padding: 2px 6px;
-    border: 1px solid var(--border-strong);
-    border-radius: 3px;
-    color: var(--ink-muted);
-    flex-shrink: 0;
-  }
-
-  .cmd-list {
-    max-height: 380px;
-    overflow-y: auto;
-    padding: 6px;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-
-  .cmd-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 8px 10px;
-    border: 1px solid transparent;
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: var(--ink-primary);
-    font-size: 13px;
-    cursor: pointer;
-    text-align: left;
-  }
-  .cmd-row:hover,
-  .cmd-row.active {
-    background: var(--bg-selected);
-    border-color: var(--accent-decode);
-  }
-
-  .cmd-main {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-  }
-
-  .cmd-cat {
-    font-size: 10.5px;
-    font-weight: 600;
-    padding: 1px 6px;
-    border-radius: 3px;
-    background: var(--bg-surface);
-    border: 1px solid var(--border-hairline);
-    color: var(--ink-secondary);
-    flex-shrink: 0;
-  }
-
-  .cmd-lbl {
-    overflow-wrap: anywhere;
-    min-width: 0;
-  }
-
-  .cmd-hint {
-    font-size: 11.5px;
-    color: var(--ink-muted);
-    flex-shrink: 0;
-  }
-
-  .cmd-empty {
-    margin: 16px;
-    font-size: 12.5px;
-    color: var(--ink-muted);
-    text-align: center;
-  }
-
-  .cmd-foot {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 7px 14px;
-    border-top: 1px solid var(--border-hairline);
-    background: var(--bg-surface);
-    font-size: 11px;
-    color: var(--ink-muted);
-  }
-</style>

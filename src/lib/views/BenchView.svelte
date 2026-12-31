@@ -1,7 +1,14 @@
 <script lang="ts">
+  import type { BenchResult } from '../contract';
   import { fmtDateTimeShort, fmtDec, fmtDurationMs, fmtGb, fmtInt } from '../format';
   import type { AppStateStore } from '../state/appState.svelte';
-  import { comparableRuns, compareBenchRuns, getRunsForModel, summarizeBenchByModel } from '../utils/bench';
+  import {
+    comparableRuns,
+    compareBenchRuns,
+    isComparableRun,
+    summarizeBenchByModel,
+  } from '../utils/bench';
+  import SectionNotice from '../components/SectionNotice.svelte';
 
   interface Props {
     store: AppStateStore;
@@ -9,16 +16,35 @@
 
   let { store }: Props = $props();
 
-  // Nessun modello è scelto in anticipo: vale la scelta dell'utente o, in sua assenza, quello attivo
+  type MetricKey = 'decodeTps' | 'prefillTps' | 'ttftMs' | 'peakTempC';
+
+  const METRICS: readonly {
+    key: MetricKey;
+    label: string;
+    dir: 1 | -1;
+    format: (v: number | null) => string;
+  }[] = [
+    { key: 'decodeTps', label: 'Decode', dir: 1, format: (v) => (v === null ? 'Non disp.' : `${fmtDec(v)} tok/s`) },
+    { key: 'prefillTps', label: 'Lettura prompt', dir: 1, format: (v) => (v === null ? 'Non disp.' : `${fmtInt(v)} tok/s`) },
+    { key: 'ttftMs', label: 'Primo token', dir: -1, format: (v) => fmtDurationMs(v) },
+    { key: 'peakTempC', label: 'Picco GPU', dir: -1, format: (v) => (v === null ? 'Non disp.' : `${Math.round(v)} °C`) },
+  ];
+
+  let activeMetric = $state<MetricKey>('decodeTps');
   let chosenRunModelId = $state<string | null>(null);
   let chosenCompareModelId = $state<string | null>(null);
   let baseRunId = $state('');
   let candidateRunId = $state('');
 
+  const metricMeta = $derived(METRICS.find((m) => m.key === activeMetric) ?? METRICS[0]);
+  const metricIdx = $derived(Math.max(0, METRICS.findIndex((m) => m.key === activeMetric)));
+
   const startableModels = $derived(store.models.filter((m) => m.startable));
   const comparable = $derived(comparableRuns(store.benchResults));
-  const comparableIds = $derived(new Set(comparable.map((r) => r.id)));
-  const modelSummaries = $derived(summarizeBenchByModel(store.benchResults));
+  const hasOlderRuns = $derived(
+    store.benchResults.some((r) => !isComparableRun(r, store.benchResults)),
+  );
+  const summaries = $derived(summarizeBenchByModel(store.benchResults));
 
   const runModelId = $derived.by<string | null>(() => {
     const usable = (id: string | null) =>
@@ -27,45 +53,194 @@
       store.runState.state === 'ready' || store.runState.state === 'starting'
         ? (store.activeModel?.manifest.id ?? null)
         : null;
+    // Senza un modello scelto o attivo non si misura nulla: nessun ripiego.
     return usable(chosenRunModelId) ?? usable(running);
   });
 
-  // Il confronto parte sempre da un modello che ha prove
+  const rankingRows = $derived.by(() => {
+    const { key, dir } = metricMeta;
+    const rows = summaries
+      .map((s) => {
+        const val =
+          key === 'decodeTps'
+            ? s.bestDecodeTps
+            : key === 'prefillTps'
+              ? s.bestPrefillTps
+              : key === 'ttftMs'
+                ? s.bestTtftMs
+                : s.peakTempC;
+        return { summary: s, value: val };
+      })
+      .sort((a, b) => {
+        if (a.value === null && b.value === null) return 0;
+        if (a.value === null) return 1;
+        if (b.value === null) return -1;
+        return dir * (b.value - a.value);
+      });
+    const maxVal = Math.max(1, ...rows.map((r) => r.value ?? 0));
+    return rows.map((r) => ({
+      ...r,
+      ratio: r.value !== null ? Math.max(0.06, Math.min(1, r.value / maxVal)) : 0,
+    }));
+  });
+
   const compareModelId = $derived.by<string | null>(() => {
-    if (modelSummaries.some((s) => s.modelId === chosenCompareModelId)) return chosenCompareModelId;
-    const best = modelSummaries.find((s) => s.runsCount >= 2) ?? modelSummaries[0];
-    return best?.modelId ?? null;
-  });
-
-  const maxModelDecode = $derived.by(() => {
-    let m = 1;
-    for (const s of modelSummaries) {
-      if (s.bestDecodeTps && s.bestDecodeTps > m) m = s.bestDecodeTps;
+    if (chosenCompareModelId && summaries.some((s) => s.modelId === chosenCompareModelId)) {
+      return chosenCompareModelId;
     }
-    return m;
+    return rankingRows[0]?.summary.modelId ?? null;
   });
 
-  const modelBars = $derived(
-    modelSummaries.map((s) => ({
-      s,
-      ratio: s.bestDecodeTps ? Math.max(0.04, s.bestDecodeTps / maxModelDecode) : 0,
+  const runsChrono = $derived.by<BenchResult[]>(() => {
+    if (!compareModelId) return [];
+    return comparable
+      .filter((r) => r.modelId === compareModelId)
+      .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  });
+
+  const runsNewestFirst = $derived([...runsChrono].reverse());
+
+  const chartPoints = $derived.by(() => {
+    const key = metricMeta.key;
+    const valid = runsChrono.filter((r) => r[key] !== null);
+    if (valid.length === 0) return [];
+    const W = 420;
+    const vals = valid.map((r) => r[key] as number);
+    const lo = Math.min(...vals);
+    const hi = Math.max(...vals);
+    const points = valid.map((r, i) => {
+      const x = valid.length === 1 ? W / 2 : 40 + (i * (W - 80)) / (valid.length - 1);
+      const val = r[key] as number;
+      const y = 92 - ((val - lo) / (hi - lo || 1)) * 56;
+      return {
+        run: r,
+        x,
+        y,
+        label: metricMeta.format(val),
+        derived: r.derived.includes(key),
+        labelled: false,
+        dateLabel: shortDateTime(r.at),
+        selected: r.id === baseRunId || r.id === candidateRunId,
+      };
+    });
+    const taken: number[] = [];
+    const last = points[points.length - 1];
+    for (const p of [last, points[0], ...points.filter((q) => q.selected), ...points]) {
+      if (p.labelled || taken.some((x) => Math.abs(x - p.x) < 80)) continue;
+      p.labelled = true;
+      taken.push(p.x);
+    }
+    return points;
+  });
+
+  const chartPolyline = $derived(
+    chartPoints.length > 1 ? chartPoints.map((p) => `${p.x},${p.y}`).join(' ') : '',
+  );
+
+  const sameModelDelta = $derived.by(() => {
+    const base = runsChrono.find((r) => r.id === baseRunId);
+    const cand = runsChrono.find((r) => r.id === candidateRunId);
+    if (!base || !cand) return null;
+    return compareBenchRuns(base, cand);
+  });
+
+  const deltaRows = $derived.by(() => {
+    if (!sameModelDelta) return [];
+    const { base, candidate } = sameModelDelta;
+    const derivedSet = new Set([...base.derived, ...candidate.derived]);
+
+    const makePctRow = (
+      label: string,
+      field: keyof BenchResult,
+      from: number | null,
+      to: number | null,
+      fmt: (v: number | null) => string,
+      dir: 1 | -1,
+    ) => {
+      const deltaPct = from !== null && to !== null && from !== 0 ? ((to - from) / from) * 100 : null;
+      const tone =
+        deltaPct === null || Math.abs(deltaPct) < 0.05
+          ? 'dim'
+          : deltaPct * dir > 0
+            ? 'ok'
+            : 'err';
+      const signed =
+        deltaPct === null
+          ? '—'
+          : `${deltaPct > 0 ? '+' : deltaPct < 0 ? '−' : ''}${fmtDec(Math.abs(deltaPct))}%`;
+      return {
+        label,
+        values: `${fmt(from)} → ${fmt(to)}`,
+        derived: derivedSet.has(field),
+        delta: signed,
+        tone,
+      };
+    };
+
+    const tempDiff =
+      base.peakTempC !== null && candidate.peakTempC !== null
+        ? candidate.peakTempC - base.peakTempC
+        : null;
+    const tempTone = tempDiff === null || tempDiff === 0 ? 'dim' : tempDiff < 0 ? 'ok' : 'err';
+    const tempSigned =
+      tempDiff === null
+        ? '—'
+        : `${tempDiff > 0 ? '+' : tempDiff < 0 ? '−' : ''}${Math.abs(tempDiff)} °C`;
+
+    return [
+      makePctRow('Decode', 'decodeTps', base.decodeTps, candidate.decodeTps, (v) => fmtDec(v), 1),
+      makePctRow('Lettura prompt', 'prefillTps', base.prefillTps, candidate.prefillTps, (v) => fmtInt(v), 1),
+      makePctRow('Primo token', 'ttftMs', base.ttftMs, candidate.ttftMs, (v) => fmtDurationMs(v), -1),
+      {
+        label: 'Picco GPU',
+        values: `${base.peakTempC !== null ? `${base.peakTempC}°` : '—'} → ${candidate.peakTempC !== null ? `${candidate.peakTempC}°` : '—'}`,
+        derived: derivedSet.has('peakTempC'),
+        delta: tempSigned,
+        tone: tempTone,
+      },
+      makePctRow('Picco VRAM', 'peakVramBytes', base.peakVramBytes, candidate.peakVramBytes, (v) => fmtGb(v), -1),
+    ];
+  });
+
+  const historyRows = $derived(
+    store.benchResults.map((run) => ({
+      run,
+      comparable: isComparableRun(run, store.benchResults),
     })),
   );
 
-  const modelsWithMultipleRuns = $derived(modelSummaries.filter((s) => s.runsCount >= 2));
+  function modelName(id: string): string {
+    return store.models.find((m) => m.manifest.id === id)?.manifest.name ?? id;
+  }
 
-  const runsForSelectedModel = $derived(
-    compareModelId === null ? [] : getRunsForModel(comparable, compareModelId),
-  );
+  function shortDateTime(iso: string): string {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '—';
+    const two = (n: number) => String(n).padStart(2, '0');
+    return `${two(d.getDate())}/${two(d.getMonth() + 1)} ${two(d.getHours())}:${two(d.getMinutes())}`;
+  }
+
+  function shortEngineLabel(version: string | null): string {
+    if (!version) return '—';
+    return version.replace(/^\S+\s+/, '');
+  }
+
+  function gpuPeakText(tempC: number | null, vramBytes: number | null): string {
+    const parts: string[] = [];
+    if (tempC !== null) parts.push(`${tempC} °C`);
+    if (vramBytes !== null) parts.push(fmtGb(vramBytes));
+    return parts.join(' · ') || 'Non disp.';
+  }
 
   $effect(() => {
-    const runs = runsForSelectedModel;
+    const runs = runsChrono;
     if (runs.length >= 2) {
       if (!runs.some((r) => r.id === candidateRunId)) {
-        candidateRunId = runs[0].id;
+        candidateRunId = runs[runs.length - 1].id;
       }
       if (!runs.some((r) => r.id === baseRunId) || baseRunId === candidateRunId) {
-        baseRunId = runs[1].id;
+        const fallback = [...runs].reverse().find((r) => r.id !== candidateRunId) ?? runs[0];
+        baseRunId = fallback.id;
       }
     } else if (runs.length === 1) {
       candidateRunId = runs[0].id;
@@ -75,69 +250,30 @@
       baseRunId = '';
     }
   });
-
-  const sameModelDelta = $derived.by(() => {
-    const base = runsForSelectedModel.find((r) => r.id === baseRunId);
-    const cand = runsForSelectedModel.find((r) => r.id === candidateRunId);
-    if (!base || !cand) return null;
-    return compareBenchRuns(base, cand);
-  });
-
-  const comparedDerived = $derived(
-    sameModelDelta
-      ? [...sameModelDelta.base.derived, ...sameModelDelta.candidate.derived]
-      : [],
-  );
-
-  const FIELD_LABELS: Record<string, string> = {
-    decodeTps: 'decode',
-    prefillTps: 'lettura prompt',
-    ttftMs: 'primo token',
-    peakTempC: 'picco temperatura',
-    peakVramBytes: 'picco VRAM',
-  };
-
-  function fieldLabel(field: string): string {
-    return FIELD_LABELS[field] ?? field;
-  }
-
-  function modelName(id: string): string {
-    return store.models.find((m) => m.manifest.id === id)?.manifest.name ?? id;
-  }
-
-  function fmtSignedPct(val: number | null): string {
-    if (val === null) return 'Non disp.';
-    const sign = val > 0 ? '+' : '';
-    return `${sign}${val.toFixed(1).replace('.', ',')}%`;
-  }
 </script>
 
-{#snippet calc(fields: string[], names: string[])}
-  {#if names.some((n) => fields.includes(n))}
-    <span class="calc-tag" data-testid="bench-derived-{names[0]}">Calcolato</span>
-  {/if}
+{#snippet calc(run: BenchResult, field: string, other?: string)}
+  {#if run.derived.includes(field) || (other !== undefined && run.derived.includes(other))}<span class="dim" style="margin-right: 5px">calcolato</span>{/if}
 {/snippet}
 
-<section class="bench-page" aria-label="Prove di velocità" data-testid="bench-view">
-  <header class="page-head">
+<div class="page" data-testid="bench-view">
+  <div class="ph">
     <div>
       <h1>Prove di velocità</h1>
-      <p class="page-sub">
-        Misura ripetibile di lettura prompt, generazione, primo token e picchi termici/VRAM.
-      </p>
+      <p>Lo stesso testo per tutti: lettura, generazione, primo token e picchi della GPU.</p>
     </div>
-
-    <div class="run-controls">
+    <div class="row">
       <select
         aria-label="Modello da misurare"
-        class="ctrl-select"
         data-testid="bench-model-select"
+        style="max-width: 230px"
         value={runModelId ?? ''}
-        title={runModelId === null ? undefined : modelName(runModelId)}
         onchange={(e) => (chosenRunModelId = e.currentTarget.value || null)}
       >
-        {#if runModelId === null}
-          <option value="" disabled>Scegli un modello...</option>
+        {#if startableModels.length === 0}
+          <option value="">Nessun modello avviabile</option>
+        {:else if runModelId === null}
+          <option value="">Scegli un modello</option>
         {/if}
         {#each startableModels as m (m.manifest.id)}
           <option value={m.manifest.id}>{m.manifest.name}</option>
@@ -145,7 +281,7 @@
       </select>
       <button
         type="button"
-        class="btn-primary"
+        class="btn pri"
         data-testid="run-bench-btn"
         disabled={store.benchProgress !== null || runModelId === null}
         title={runModelId === null ? 'Scegli prima un modello' : undefined}
@@ -153,539 +289,211 @@
           if (runModelId !== null) void store.runBench(runModelId);
         }}
       >
-        {store.benchProgress ? 'Prova in corso...' : 'Avvia prova'}
+        {store.benchProgress ? 'Prova in corso' : 'Avvia prova'}
       </button>
     </div>
-  </header>
+  </div>
 
-  {#if store.sectionErrors.bench}
-    <div class="sec-err" role="alert">
-      <strong>Storico prove non disponibile dal core:</strong> {store.sectionErrors.bench.message}
-      <button type="button" class="btn-outline-sm" onclick={() => void store.refreshAllSections()}>
-        Riprova
-      </button>
-    </div>
-  {/if}
+  <SectionNotice
+    error={store.sectionErrors.bench}
+    onRetry={() => void store.retrySection('bench')}
+  />
 
-  <!-- Avanzamento in tempo reale -->
   {#if store.benchProgress}
-    <div class="bench-progress" role="status" data-testid="bench-progress-bar">
-      <div class="bp-top">
-        <strong>{modelName(store.benchProgress.modelId)} — {store.benchProgress.phase}</strong>
-        <span class="mono" data-testid="bench-progress-value">
+    <div
+      class="grp"
+      role="status"
+      data-testid="bench-progress-bar"
+      style="padding: 14px 20px 18px; margin-bottom: 14px"
+    >
+      <div class="row num">
+        <b class="grow">{modelName(store.benchProgress.modelId)}</b>
+        <span class="dim">{store.benchProgress.phase}</span>
+        <b data-testid="bench-progress-value">
           {store.benchProgress.progress === null
-            ? 'Avanzamento non disponibile'
+            ? 'In corso'
             : `${Math.round(store.benchProgress.progress * 100)}%`}
-        </span>
+        </b>
       </div>
-      <div class="bp-track">
-        <div class="bp-fill" style:transform="scaleX({store.benchProgress.progress ?? 0})"></div>
-      </div>
-    </div>
-  {/if}
-
-  <!-- Confronto fra modelli -->
-  <section class="panel" aria-label="Confronto fra modelli" data-testid="bench-cross-model">
-    <h2>Confronto fra modelli</h2>
-    {#if modelSummaries.length > 0}
-      <div class="bars-list">
-        {#each modelBars as { s, ratio } (s.modelId)}
-          <div class="bar-row">
-            <div class="bar-meta">
-              <strong>{modelName(s.modelId)}</strong>
-              <span class="bar-details">
-                <span class="mono bar-sub">
-                  {s.latestEngineVersion ?? '—'} · {s.runsCount} {s.runsCount === 1 ? 'prova' : 'prove'} ·
-                  Prefill {fmtInt(s.bestPrefillTps)} tok/s · TTFT {fmtDurationMs(s.bestTtftMs)} ·
-                  Picco {s.peakTempC ?? '—'} °C / {fmtGb(s.peakVramBytes)}
-                </span>
-                {#if s.derived.length > 0}
-                  <span class="calc-tag" data-testid="bench-derived-summary">
-                    Calcolato: {s.derived.map(fieldLabel).join(', ')}
-                  </span>
-                {/if}
-              </span>
-            </div>
-            <div class="bar-track-wrap">
-              <div class="bar-track">
-                <div class="bar-fill" style:transform="scaleX({ratio})"></div>
-              </div>
-              <span class="mono bar-val">{fmtDec(s.bestDecodeTps)} tok/s</span>
-            </div>
-          </div>
-        {/each}
-      </div>
-    {:else}
-      <p class="empty-msg">
-        {store.benchResults.length === 0
-          ? 'Nessuna prova registrata: premi “Avvia prova” per creare il primo riferimento.'
-          : 'Nessuna prova confrontabile: premi “Avvia prova” per creare un nuovo riferimento.'}
-      </p>
-    {/if}
-  </section>
-
-  <!-- Confronto fra prove dello stesso modello -->
-  <section class="panel" aria-label="Confronto fra prove dello stesso modello" data-testid="bench-same-model">
-    <div class="same-head">
-      <div>
-        <h2>Confronto fra prove dello stesso modello</h2>
-        <p class="sub-hint">Verifica miglioramenti dopo aggiornamenti del motore o cambi di parametri.</p>
-      </div>
-      {#if modelSummaries.length > 0}
-      <select
-        aria-label="Modello da confrontare"
-        class="ctrl-select"
-        data-testid="bench-compare-select"
-        value={compareModelId ?? ''}
-        onchange={(e) => (chosenCompareModelId = e.currentTarget.value || null)}
-      >
-        {#each modelsWithMultipleRuns as s (s.modelId)}
-          <option value={s.modelId}>{modelName(s.modelId)} ({s.runsCount} prove)</option>
-        {/each}
-        {#if modelsWithMultipleRuns.length === 0 && modelSummaries.length > 0}
-          {#each modelSummaries as s (s.modelId)}
-            <option value={s.modelId}>{modelName(s.modelId)} ({s.runsCount} prova)</option>
-          {/each}
-        {/if}
-      </select>
+      {#if store.benchProgress.progress === null}
+        <div class="prog ind" aria-hidden="true" data-testid="bench-indeterminate"><i></i></div>
+        <p class="sub">Il motore non dice a che punto è.</p>
+      {:else}
+        <div class="bar" aria-hidden="true">
+          <i style:width="{Math.round(store.benchProgress.progress * 100)}%"></i>
+        </div>
       {/if}
     </div>
+  {/if}
 
-    {#if runsForSelectedModel.length >= 2 && sameModelDelta}
-      <div class="run-pickers">
-        <label class="field">
-          <span>Prova di riferimento (base)</span>
-          <select class="ctrl-select mono" bind:value={baseRunId}>
-            {#each runsForSelectedModel as r (r.id)}
-              <option value={r.id}>
-                {fmtDateTimeShort(r.at)} · {r.engineVersion ?? '—'} · {fmtDec(r.decodeTps)} tok/s
-              </option>
-            {/each}
-          </select>
-        </label>
-        <label class="field">
-          <span>Prova da confrontare</span>
-          <select class="ctrl-select mono" bind:value={candidateRunId}>
-            {#each runsForSelectedModel as r (r.id)}
-              <option value={r.id}>
-                {fmtDateTimeShort(r.at)} · {r.engineVersion ?? '—'} · {fmtDec(r.decodeTps)} tok/s
-              </option>
-            {/each}
-          </select>
-        </label>
-      </div>
-
-      <div class="delta-grid mono">
-        <div class="delta-item">
-          <span>Decode</span>
-          <strong>
-            {fmtDec(sameModelDelta.base.decodeTps)} → {fmtDec(sameModelDelta.candidate.decodeTps)} tok/s
-          </strong>
-          <em class={(sameModelDelta.decodeDelta ?? 0) >= 0 ? 'pos' : 'neg'}>
-            {fmtSignedPct(sameModelDelta.decodeDeltaPct)}
-          </em>
-          {@render calc(comparedDerived, ['decodeTps'])}
-        </div>
-
-        <div class="delta-item">
-          <span>Lettura prompt</span>
-          <strong>
-            {fmtInt(sameModelDelta.base.prefillTps)} → {fmtInt(sameModelDelta.candidate.prefillTps)} tok/s
-          </strong>
-          <em class={(sameModelDelta.prefillDelta ?? 0) >= 0 ? 'pos' : 'neg'}>
-            {fmtSignedPct(sameModelDelta.prefillDeltaPct)}
-          </em>
-          {@render calc(comparedDerived, ['prefillTps'])}
-        </div>
-
-        <div class="delta-item">
-          <span>Primo token (TTFT)</span>
-          <strong>
-            {fmtDurationMs(sameModelDelta.base.ttftMs)} → {fmtDurationMs(sameModelDelta.candidate.ttftMs)}
-          </strong>
-          <em class={(sameModelDelta.ttftDeltaMs ?? 0) <= 0 ? 'pos' : 'neg'}>
-            {fmtSignedPct(sameModelDelta.ttftDeltaPct)}
-          </em>
-          {@render calc(comparedDerived, ['ttftMs'])}
-        </div>
-
-        <div class="delta-item">
-          <span>Picco termico / VRAM</span>
-          <strong>
-            {sameModelDelta.candidate.peakTempC ?? '—'} °C · {fmtGb(sameModelDelta.candidate.peakVramBytes)}
-          </strong>
-          <em class={(sameModelDelta.tempDeltaC ?? 0) <= 0 ? 'pos' : 'neg'}>
-            {sameModelDelta.tempDeltaC !== null
-              ? `${sameModelDelta.tempDeltaC > 0 ? '+' : ''}${sameModelDelta.tempDeltaC} °C`
-              : '—'}
-          </em>
-          {@render calc(comparedDerived, ['peakTempC', 'peakVramBytes'])}
-        </div>
-      </div>
-    {:else}
-      <p class="empty-msg">
-        {modelSummaries.length === 0
-          ? 'Nessuna prova da confrontare: scegli un modello in alto, premi “Avvia prova” e ripetila una seconda volta.'
-          : 'Servono almeno 2 prove sullo stesso modello per calcolare le variazioni.'}
-      </p>
-    {/if}
-  </section>
-
-  <!-- Storico completo -->
-  <section class="panel" aria-label="Storico prove">
-    <h2>Storico prove ({store.benchResults.length})</h2>
-    <div class="table-wrap">
-      <table class="full-table">
-        <thead>
-          <tr>
-            <th>Data e ora</th>
-            <th>Modello</th>
-            <th>Motore</th>
-            <th class="num">Prompt</th>
-            <th class="num">Uscita</th>
-            <th class="num">Lettura prompt</th>
-            <th class="num">Decode</th>
-            <th class="num">TTFT</th>
-            <th class="num">Picco GPU</th>
-          </tr>
-        </thead>
-        <tbody>
-          {#each store.benchResults as b (b.id)}
-            <tr>
-              <td class="mono">
-                <span class="val-nowrap">{fmtDateTimeShort(b.at)}</span>
-                {#if !comparableIds.has(b.id)}
-                  <span class="old-note">Testo di prova precedente, non confrontabile</span>
-                {/if}
-              </td>
-              <td><strong>{modelName(b.modelId)}</strong></td>
-              <td class="mono">{b.engineVersion ?? '—'}</td>
-              <td class="mono num">{fmtInt(b.promptTokens)}{@render calc(b.derived, ['promptTokens'])}</td>
-              <td class="mono num">{fmtInt(b.outputTokens)}{@render calc(b.derived, ['outputTokens'])}</td>
-              <td class="mono num"><span class="val-nowrap">{fmtInt(b.prefillTps)} tok/s</span>{@render calc(b.derived, ['prefillTps'])}</td>
-              <td class="mono num">
-                <strong class="val-nowrap">{fmtDec(b.decodeTps)} tok/s</strong>{@render calc(b.derived, ['decodeTps'])}
-              </td>
-              <td class="mono num"><span class="val-nowrap">{fmtDurationMs(b.ttftMs)}</span>{@render calc(b.derived, ['ttftMs'])}</td>
-              <td class="mono num">
-                <span class="val-nowrap">{b.peakTempC ?? '—'} °C</span> · <span class="val-nowrap">{fmtGb(b.peakVramBytes)}</span>{@render calc(b.derived, ['peakTempC', 'peakVramBytes'])}
-              </td>
-            </tr>
+  <div class="vel">
+    <section class="grp" aria-label="Confronto fra modelli" data-testid="bench-cross-model">
+      <div class="hd">
+        <h2>Modelli</h2>
+        <div
+          class="seg"
+          role="group"
+          aria-label="Misura"
+          style="--n:{METRICS.length};--k:{metricIdx}"
+        >
+          {#each METRICS as m (m.key)}
+            <button
+              type="button"
+              aria-pressed={activeMetric === m.key}
+              onclick={() => (activeMetric = m.key)}
+            >
+              {m.label}
+            </button>
           {/each}
-        </tbody>
-      </table>
-    </div>
-  </section>
-</section>
+        </div>
+      </div>
 
-<style>
-  .bench-page {
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-    flex: 1 1 auto;
-    min-height: 0;
-  }
+      {#each rankingRows as row (row.summary.modelId)}
+        <button
+          type="button"
+          class="rk"
+          aria-pressed={compareModelId === row.summary.modelId}
+          onclick={() => (chosenCompareModelId = row.summary.modelId)}
+        >
+          <span class="t">
+            <b class="cut">{modelName(row.summary.modelId)}</b>
+            <span class="sub cut">
+              {row.summary.latestEngineVersion ?? '—'}, {row.summary.runsCount} {row.summary.runsCount === 1 ? 'prova' : 'prove'}
+            </span>
+            <span class="v num">{metricMeta.format(row.value)}{#if row.summary.derived.includes(activeMetric)}<small class="calc" title="Calcolato da Prefyre">calcolato</small>{/if}</span>
+          </span>
+          <span class="bb" style="display: block">
+            <i style:width="{Math.round(row.ratio * 100)}%"></i>
+          </span>
+        </button>
+      {:else}
+        <p class="dim" style="padding: 12px 0">
+          {store.benchResults.length === 0
+            ? 'Nessuna prova registrata: premi “Avvia prova” per iniziare.'
+            : 'Nessuna prova confrontabile con il testo attuale.'}
+        </p>
+      {/each}
+    </section>
 
-  .page-head {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 14px;
-    flex-wrap: wrap;
-  }
-  .page-head h1 {
-    margin: 0;
-    font-size: 24px;
-    font-weight: 700;
-  }
-  .page-sub {
-    margin: 4px 0 0;
-    color: var(--ink-secondary);
-    font-size: 13px;
-  }
+    <section
+      class="grp"
+      aria-label="Confronto fra prove dello stesso modello"
+      data-testid="bench-same-model"
+    >
+      <div class="hd">
+        <h2 class="cut">{compareModelId ? modelName(compareModelId) : 'Andamento'}</h2>
+        <span class="sub">{metricMeta.label}</span>
+      </div>
 
-  /* un nome lungo non allarga il menu fin sotto gli avvisi in alto al centro */
-  .run-controls select {
-    max-width: 280px;
-  }
+      {#if chartPoints.length > 0}
+        <svg
+          class="runs"
+          viewBox="0 0 420 132"
+          role="img"
+          aria-label="Prove di {compareModelId ? modelName(compareModelId) : ''} nel tempo"
+        >
+          {#if chartPolyline}
+            <polyline points={chartPolyline} />
+          {/if}
+          {#each chartPoints as p (p.run.id)}
+            <g class={p.selected ? 'sel' : ''}>
+              <circle cx={p.x} cy={p.y} r="5" />
+              <title>{p.dateLabel}: {p.label}{p.derived ? ' (calcolato)' : ''}</title>
+              {#if p.labelled}
+                <text x={p.x} y={p.y - 14} text-anchor="middle">{p.label}{p.derived ? ' *' : ''}</text>
+                <text x={p.x} y="126" text-anchor="middle">{p.dateLabel}</text>
+              {/if}
+            </g>
+          {/each}
+        </svg>
+        {#if chartPoints.some((p) => p.derived)}
+          <p class="sub">* calcolato da Prefyre</p>
+        {/if}
+      {/if}
 
-  .run-controls {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-  .ctrl-select {
-    padding: 7px 10px;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--border-strong);
-    background: var(--bg-surface);
-    color: var(--ink-primary);
-    font-size: 12.5px;
-  }
-  .old-note {
-    display: block;
-    font-family: var(--font-ui);
-    font-size: 11px;
-    color: var(--ink-secondary);
-  }
+      {#if runsChrono.length >= 2 && sameModelDelta}
+        <div class="cmp">
+          <label>
+            Riferimento
+            <select aria-label="Prova di riferimento" bind:value={baseRunId}>
+              {#each runsNewestFirst as r (r.id)}
+                <option value={r.id}>
+                  {shortDateTime(r.at)} · {shortEngineLabel(r.engineVersion)}
+                </option>
+              {/each}
+            </select>
+          </label>
+          <label>
+            Da confrontare
+            <select aria-label="Prova da confrontare" bind:value={candidateRunId}>
+              {#each runsNewestFirst as r (r.id)}
+                <option value={r.id}>
+                  {shortDateTime(r.at)} · {shortEngineLabel(r.engineVersion)}
+                </option>
+              {/each}
+            </select>
+          </label>
+        </div>
 
-  .calc-tag {
-    font-family: var(--font-ui);
-    font-size: 10.5px;
-    font-weight: 600;
-    margin-left: 5px;
-    padding: 1px 6px;
-    border-radius: 3px;
-    border: 1px solid var(--border-strong);
-    color: var(--ink-secondary);
-    white-space: nowrap;
-  }
-  .btn-primary {
-    padding: 7px 14px;
-    border-radius: var(--radius-sm);
-    border: none;
-    background: var(--accent-decode);
-    color: var(--accent-decode-ink);
-    font-size: 12.5px;
-    font-weight: 650;
-    cursor: pointer;
-  }
-  .btn-outline-sm {
-    padding: 4px 10px;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--border-strong);
-    background: var(--bg-surface-2);
-    color: var(--ink-primary);
-    font-size: 12px;
-    cursor: pointer;
-  }
-  button:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
+        <dl class="dl">
+          {#each deltaRows as row (row.label)}
+            <dt class="dim">{row.label}</dt>
+            <dd class="num">
+              {row.values}{#if row.derived}<small class="dim" title="Calcolato da Prefyre">calcolato</small>{/if}
+            </dd>
+            <dd class={['num', row.tone]}>{row.delta}</dd>
+          {/each}
+        </dl>
+      {:else}
+        <p class="dim" style="margin-top: 12px">
+          Servono almeno 2 prove sullo stesso modello per calcolare le variazioni.
+        </p>
+      {/if}
+    </section>
+  </div>
 
-  .sec-err {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    padding: 9px 12px;
-    border-radius: var(--radius-md);
-    background: var(--accent-err-soft);
-    border: 1px solid var(--accent-err);
-    color: var(--accent-err-ink);
-    font-size: 12.5px;
-  }
-
-  .bench-progress {
-    padding: 12px 14px;
-    border-radius: var(--radius-md);
-    border: 1px solid var(--accent-decode);
-    background: var(--bg-surface);
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-  .bp-top {
-    display: flex;
-    justify-content: space-between;
-    font-size: 12.5px;
-  }
-  .bp-track {
-    height: 6px;
-    background: var(--border-hairline);
-    border-radius: 3px;
-    overflow: hidden;
-  }
-  .bp-fill {
-    height: 100%;
-    background: var(--accent-decode);
-    transform-origin: left center;
-    transition: transform 150ms linear;
-  }
-
-  .panel {
-    padding: 14px 16px;
-    border-radius: var(--radius-md);
-    border: 1px solid var(--border-hairline);
-    background: var(--bg-surface);
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-  }
-  .panel h2 {
-    margin: 0;
-    font-size: 16px;
-    font-weight: 700;
-  }
-  .sub-hint {
-    margin: 2px 0 0;
-    font-size: 12px;
-    color: var(--ink-secondary);
-  }
-
-  .bars-list {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-  .bar-row {
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-  }
-  .bar-meta {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 10px;
-    flex-wrap: wrap;
-    font-size: 13px;
-  }
-  .bar-details {
-    display: flex;
-    align-items: baseline;
-    justify-content: flex-end;
-    flex-wrap: wrap;
-    gap: 6px;
-    margin-left: auto;
-  }
-  .bar-sub {
-    font-size: 11.5px;
-    color: var(--ink-muted);
-  }
-  .bar-track-wrap {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-  }
-  .bar-track {
-    flex: 1 1 auto;
-    height: 8px;
-    border-radius: 4px;
-    background: var(--border-hairline);
-    overflow: hidden;
-  }
-  .bar-fill {
-    height: 100%;
-    background: linear-gradient(90deg, var(--accent-prefill), var(--accent-decode));
-    transform-origin: left center;
-  }
-  .bar-val {
-    min-width: 10ch;
-    text-align: right;
-    font-size: 12.5px;
-    font-weight: 650;
-    white-space: nowrap;
-  }
-
-  .same-head {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 12px;
-    flex-wrap: wrap;
-  }
-  .run-pickers {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 12px;
-  }
-  .field {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    font-size: 12px;
-    color: var(--ink-secondary);
-  }
-
-  .delta-grid {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 10px;
-  }
-  .delta-item {
-    padding: 10px 12px;
-    border-radius: var(--radius-sm);
-    background: var(--bg-surface-2);
-    border: 1px solid var(--border-hairline);
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-  }
-  .delta-item .calc-tag {
-    align-self: flex-start;
-    margin-left: 0;
-  }
-  .delta-item > span:first-child {
-    font-family: var(--font-ui);
-    font-size: 11.5px;
-    color: var(--ink-secondary);
-  }
-  .delta-item strong {
-    font-size: 12.5px;
-    color: var(--ink-primary);
-  }
-  .delta-item em {
-    font-style: normal;
-    font-size: 12px;
-    font-weight: 700;
-  }
-  .delta-item em.pos {
-    color: var(--accent-ok);
-  }
-  .delta-item em.neg {
-    color: var(--accent-err-ink);
-  }
-
-  .table-wrap {
-    overflow-x: auto;
-  }
-  .full-table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 12.5px;
-  }
-  .full-table th {
-    text-align: left;
-    padding: 8px 10px;
-    color: var(--ink-muted);
-    border-bottom: 1px solid var(--border-hairline);
-    font-weight: 600;
-  }
-  .full-table td {
-    padding: 8px 10px;
-    border-bottom: 1px solid var(--border-hairline);
-    color: var(--ink-secondary);
-  }
-  .full-table .num {
-    text-align: right;
-  }
-  .full-table td.num,
-  .val-nowrap {
-    white-space: nowrap;
-  }
-
-  .empty-msg {
-    margin: 0;
-    color: var(--ink-muted);
-    font-size: 13px;
-  }
-
-  @media (max-width: 1320px) {
-    .full-table th,
-    .full-table td {
-      padding: 7px 7px;
-    }
-  }
-
-  @media (max-width: 1080px) {
-    .delta-grid {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-    .run-pickers {
-      grid-template-columns: 1fr;
-    }
-  }
-</style>
+  <div class="gh">
+    <h2>Storico prove</h2>
+    <span class="sub num">{store.benchResults.length}</span>
+  </div>
+  <div class="grp" style="overflow-x: auto">
+    <table>
+      <thead>
+        <tr>
+          <th>Data e ora</th>
+          <th>Modello</th>
+          <th>Motore</th>
+          <th class="r">Prompt</th>
+          <th class="r">Uscita</th>
+          <th class="r">Lettura prompt</th>
+          <th class="r">Decode</th>
+          <th class="r">Primo token</th>
+          <th class="r">Picco GPU</th>
+        </tr>
+      </thead>
+      <tbody>
+        {#each historyRows as row (row.run.id)}
+          <tr class={['num', !row.comparable && 'dim']}>
+            <td class="dim" title={fmtDateTimeShort(row.run.at)}>{shortDateTime(row.run.at)}</td>
+            <td style="white-space: normal; overflow-wrap: anywhere; min-width: 130px"><b style="font-weight: 550">{modelName(row.run.modelId)}</b></td>
+            <td class="dim">{row.run.engineVersion ?? '—'}</td>
+            <td class="r">{@render calc(row.run, 'promptTokens')}{fmtInt(row.run.promptTokens)}</td>
+            <td class="r">{@render calc(row.run, 'outputTokens')}{fmtInt(row.run.outputTokens)}</td>
+            <td class="r">{@render calc(row.run, 'prefillTps')}{fmtInt(row.run.prefillTps)}</td>
+            <td class="r">{@render calc(row.run, 'decodeTps')}<b style="font-weight: 600">{fmtDec(row.run.decodeTps)}</b></td>
+            <td
+              class="r"
+              title={row.run.derived.includes('ttftMs') ? 'Calcolato da Prefyre' : undefined}
+            >
+              {#if row.run.derived.includes('ttftMs')}<span class="dim" style="margin-right: 5px">calcolato</span>{/if}{fmtDurationMs(row.run.ttftMs)}
+            </td>
+            <td class="r">{@render calc(row.run, 'peakTempC', 'peakVramBytes')}{gpuPeakText(row.run.peakTempC, row.run.peakVramBytes)}</td>
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+  </div>
+  {#if hasOlderRuns}
+    <p class="gf">Le prove con un testo precedente non entrano nel confronto.</p>
+  {/if}
+</div>

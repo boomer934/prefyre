@@ -15,7 +15,7 @@
 Le immagini usano dati simulati: nomi dei modelli, percorsi e velocità sono inventati e non sono
 misure.
 
-![Caricamento, lettura del prompt e generazione](docs/immagini/flusso.gif)
+![Monitoraggio: dal modello fermo si avvia Aurora 32B Turbo; i nastri VRAM, RAM e SSD si riempiono durante il caricamento, la barra della lettura del prompt si consuma, parte la generazione con i token al secondo, poi il modello viene fermato](docs/immagini/flusso.gif)
 
 [Cosa fa](#cosa-fa) · [Schermate](#schermate) · [Motori](#motori-supportati) ·
 [Harness](#harness-supportati) · [Requisiti](#requisiti) · [Installazione](#installazione-da-sorgente) ·
@@ -32,15 +32,21 @@ l'interfaccia è in italiano.
 - Avvia e ferma un modello alla volta, controllando prima porta e file.
 - Mostra dal vivo quello che il motore dichiara: velocità, contesto, lettura del prompt, VRAM,
   temperatura, RAM. Un dato che il motore non dà è indicato come non disponibile.
+- Disegna il modello acceso come un flusso: tre nastri per i pesi in VRAM, RAM e SSD (quando il
+  motore dà le quote), la lettura del prompt e, in uscita, l'andamento della velocità nel tempo.
 - Apre gli harness in un terminale interno, collegati al modello locale solo per quella sessione.
 - Ha una chat di prova e una prova di velocità con lo storico.
 
 ## Schermate
 
-| ![Monitoraggio durante la generazione](docs/immagini/monitoraggio.png) | ![Libreria dei modelli](docs/immagini/libreria.png) |
+In alto al centro una capsula mostra il modello acceso, la fase e la velocità, e da lì si cambia
+modello. A sinistra ci sono le sezioni, i preferiti e i terminali aperti. `Ctrl+K` apre i comandi
+rapidi, `Ctrl+B` riduce la barra laterale, `Ctrl+I` apre i dettagli del Monitoraggio.
+
+| ![Monitoraggio con un modello in generazione: token al secondo, nastri VRAM, RAM e SSD, lettura del prompt, contesto e stato del PC](docs/immagini/monitoraggio.png) | ![Libreria: elenco dei profili con filtri e, a destra, il dettaglio del modello con le impostazioni di esecuzione e campionamento](docs/immagini/libreria.png) |
 | :---: | :---: |
-| Monitoraggio durante la generazione | Libreria dei modelli |
-| ![Harness e terminale](docs/immagini/harness.png) | ![Scelta del tema](docs/immagini/temi.png) |
+| Monitoraggio durante la generazione | Libreria: elenco e impostazioni del modello |
+| ![Harness: elenco a sinistra e terminale interno con una sessione di Claude Code collegata al modello locale](docs/immagini/harness.png) | ![Foglio Temi: otto temi pronti, sei scuri e due chiari, e un gradiente personalizzato](docs/immagini/temi.png) |
 | Harness e terminale interno | Scelta del tema |
 
 ## Motori supportati

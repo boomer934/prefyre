@@ -7,6 +7,7 @@ import {
   pendingCount,
   readyState,
   resolveCall,
+  rejectCall,
   tick,
 } from './helpers/fakeTauri';
 
@@ -51,7 +52,7 @@ test.describe('Punti 7–19 della revisione PR 5', () => {
     });
     await page.goto('/');
     await page.getByRole('button', { name: 'Avvia' }).first().click();
-    await expect(page.getByTestId('global-error-banner')).toContainText(
+    await expect(page.getByTestId('toast-stack')).toContainText(
       'Porta 9101 occupata da un altro programma',
     );
   });
@@ -59,7 +60,7 @@ test.describe('Punti 7–19 della revisione PR 5', () => {
   test('8: chiudere un terminale attivo richiede conferma', async ({ page }) => {
     await installFakeCore(page, { responses: { open_harness: session } });
     await openTerminal(page);
-    const close = page.getByRole('button', { name: 'Chiudi terminale claude-code' });
+    const close = page.getByRole('button', { name: 'Chiudi terminale Claude Code' });
     await close.click();
     const modal = page.getByTestId('confirm-modal');
     await expect(modal).toBeVisible();
@@ -95,13 +96,13 @@ test.describe('Punti 7–19 della revisione PR 5', () => {
     await page.getByRole('button', { name: 'Pulisci chat' }).click();
     await emitEvent(page, 'chat://delta', { ...delta, text: 'arrivato-tardi', done: true });
     await page.waitForTimeout(150);
-    await expect(page.locator('.msg-bubble')).toHaveCount(0);
+    await expect(page.locator('article.msg')).toHaveCount(0);
     await expect(page.getByTestId('chat-messages')).not.toContainText('arrivato-tardi');
   });
 
   test('10: get_build_info vecchia non sovrascrive quella nuova', async ({ page }) => {
     await installFakeCore(page, { deferred: ['get_build_info'] });
-    await page.goto('/');
+    await page.goto('/?details=build');
     await expect.poll(() => pendingCount(page, 'get_build_info')).toBe(1);
     await emitEvent(page, 'run://state', readyState('alfa'));
     await emitEvent(page, 'run://state', readyState('beta', { pid: 5151 }));
@@ -116,21 +117,21 @@ test.describe('Punti 7–19 della revisione PR 5', () => {
       details: [],
     });
     await resolveCall(page, 'get_build_info', build('versione-nuova'), 2);
-    await expect(page.locator('.stage-header')).toContainText('versione-nuova');
+    await expect(page.getByTestId('inspector-pane')).toContainText('versione-nuova');
     await resolveCall(page, 'get_build_info', build('versione-vecchia'), 1);
     await resolveCall(page, 'get_build_info', build('versione-vecchia'), 0);
     await page.waitForTimeout(150);
-    await expect(page.locator('.stage-header')).toContainText('versione-nuova');
+    await expect(page.getByTestId('inspector-pane')).toContainText('versione-nuova');
   });
 
   test('10: cambio diretto di modello, i numeri del precedente spariscono subito', async ({ page }) => {
     await installFakeCore(page, { responses: { get_run_state: readyState('alfa') } });
     await page.goto('/');
-    await expect(page.getByTestId('active-model-title')).toHaveText('Alfa 4B');
+    await expect(page.getByTestId('model-switcher-trigger')).toContainText('Alfa 4B');
     await emitEvent(page, 'telemetry://tick', tick({ inference: inference({ decodeTps: 87.5 }) }));
     await expect(page.getByTestId('hero-primary-value')).toContainText('87,5');
     await emitEvent(page, 'run://state', readyState('beta', { pid: 5151, port: 9102 }));
-    await expect(page.getByTestId('active-model-title')).toHaveText('Beta 8B');
+    await expect(page.getByTestId('model-switcher-trigger')).toContainText('Beta 8B');
     await expect(page.locator('main')).not.toContainText('87,5');
     await expect(page.getByTestId('run-state-pill')).toContainText('Attività non disponibile');
   });
@@ -143,15 +144,14 @@ test.describe('Punti 7–19 della revisione PR 5', () => {
     await emitEvent(page, 'terminal://exit', { id: 't-1', exitCode: 1 });
     await resolveCall(page, 'open_harness', session);
     const pane = page.getByTestId('xterm-pane');
-    await expect(pane).toContainText('Terminato');
-    await expect(pane.locator('.xterm-meta')).not.toContainText('Attivo');
+    await expect(pane).toContainText('terminato');
+    await expect(pane).not.toContainText('Attivo');
   });
 
   test('12: vista Motore senza GPU né esperti dice che non ci sono dati estesi', async ({ page }) => {
     await installFakeCore(page, { responses: { get_run_state: readyState('alfa') } });
-    await page.goto('/');
-    await page.getByTestId('dock-tab-engine').click();
-    await expect(page.getByTestId('engine-details-pane')).toContainText('non espone dati estesi');
+    await page.goto('/?details=engine');
+    await expect(page.getByTestId('inspector-pane')).toContainText('non espone dati estesi');
   });
 
   test('12: una cella senza dato non è SSD e la mappa si legge da tastiera', async ({ page }) => {
@@ -161,15 +161,16 @@ test.describe('Punti 7–19 della revisione PR 5', () => {
         get_expert_map: { total: 4, tier: [0, 1], routed: [10, 20] },
       },
     });
-    await page.goto('/');
-    await page.getByTestId('dock-tab-engine').click();
+    await page.goto('/?details=engine');
     const section = page.getByTestId('expert-map-section');
-    await expect(section).toContainText('VRAM 1 · RAM 1 · SSD 0');
-    await expect(section).toContainText('Senza dato 2');
-    await section.getByRole('listbox').focus();
+    const pane = page.getByTestId('inspector-pane');
+    await expect(pane).toContainText('VRAM 1 · RAM 1 · SSD 0');
+    await expect(pane).toContainText('Senza dato 2');
+    await expect(section).toHaveAttribute('aria-label', /1 in VRAM, 1 in RAM, 0 su SSD/);
+    await section.focus();
     await page.keyboard.press('End');
-    await expect(section.locator('.hover-readout')).toContainText(
-      'Cella 3: una parte dei pesi del modello · Posizione non disponibile · instradamenti non disponibili',
+    await expect(pane).toContainText(
+      'Parte 3: Non disp., utilizzi non disponibili',
     );
   });
 
@@ -236,8 +237,8 @@ test.describe('Punti 7–19 della revisione PR 5', () => {
     const chatId = (await fakeCalls(page, 'chat_send'))[0].args.chatId as string;
     await emitEvent(page, 'chat://delta', { chatId, text: 'salve', reasoning: false, done: true, error: null });
     await emitEvent(page, 'run://state', readyState('beta', { pid: 5151 }));
-    await expect(page.locator('.page-sub')).toContainText('Beta 8B');
-    await expect(page.locator('.msg-bubble.assistant .msg-head')).toContainText('Alfa 4B');
+    await expect(page.getByTestId('model-switcher-trigger')).toContainText('Beta 8B');
+    await expect(page.locator('article.msg:not(.u) .m')).toContainText('Alfa 4B');
   });
 
   test('15: cambiando riga con una bozza non salvata arriva l\'avviso', async ({ page }) => {
@@ -252,11 +253,11 @@ test.describe('Punti 7–19 della revisione PR 5', () => {
     const modal = page.getByTestId('confirm-modal');
     await expect(modal).toContainText('Alfa 4B');
     await modal.getByRole('button', { name: 'Annulla' }).click();
-    await expect(detail.locator('h2').first()).toHaveText('Alfa 4B');
+    await expect(detail.locator('h1')).toHaveText('Alfa 4B');
     await expect(input).toHaveValue('12345');
     await list.getByRole('button', { name: /^Beta 8B/ }).click();
     await page.getByTestId('confirm-modal-ok').click();
-    await expect(detail.locator('h2').first()).toHaveText('Beta 8B');
+    await expect(detail.locator('h1')).toHaveText('Beta 8B');
   });
 
   test('16: opzione di movimento attiva evidenziata, data nello storico e nel confronto', async ({ page }) => {
@@ -288,8 +289,8 @@ test.describe('Punti 7–19 della revisione PR 5', () => {
 
     await page.getByTestId('nav-bench').click();
     const view = page.getByTestId('bench-view');
-    await expect(view.locator('table')).toContainText('29/12/2026 12:00:00');
-    await expect(view.locator('.run-pickers select').first()).toContainText('28/12/2026 12:00:00');
+    await expect(view.locator('td[title="29/12/2026 12:00:00"]')).toHaveText('29/12 12:00');
+    await expect(view.getByRole('combobox', { name: 'Prova di riferimento' })).toContainText('28/12 12:00');
   });
 
   test('17: i link del terminale sono solo http/https e chiedono conferma in italiano', async ({ page }) => {
@@ -336,24 +337,24 @@ test.describe('Secondo giro: log, bozza, porta e disposizione', () => {
   test.use({ viewport: { width: 1440, height: 1100 } });
 
   test('Riprova con una riga di log in arrivo non duplica e non mescola', async ({ page }) => {
-    await installFakeCore(page, {
-      deferred: ['get_logs'],
-      errors: { list_bench: 'storico non leggibile' },
-    });
-    await page.goto('/?view=bench');
+    await installFakeCore(page, { deferred: ['get_logs'] });
+    await page.goto('/?details=logs');
     await expect.poll(() => pendingCount(page, 'get_logs')).toBe(1);
     await resolveCall(page, 'get_logs', ['riga-a', 'riga-b', 'riga-c']);
+    await expect(page.getByTestId('inspector-pane')).toContainText('riga-c');
 
-    await page.getByRole('button', { name: 'Riprova' }).first().click();
+    // La rilettura dei log parte da un errore della sezione: il primo tentativo fallisce
+    await page.reload();
+    await expect.poll(() => pendingCount(page, 'get_logs')).toBe(1);
+    await rejectCall(page, 'get_logs', { code: 'io', message: 'log non leggibile', detail: null });
+    await page.getByTestId('inspector-pane').getByRole('button', { name: 'Riprova' }).click();
     await expect.poll(() => pendingCount(page, 'get_logs')).toBe(1);
     await emitEvent(page, 'log://line', 'riga-d');
     // il core restituisce solo la coda, riga appena arrivata compresa
     await resolveCall(page, 'get_logs', ['riga-b', 'riga-c', 'riga-d']);
 
-    await page.getByTestId('nav-monitor').click();
-    await page.getByRole('tab', { name: /Log processo/ }).click();
     await expect
-      .poll(async () => (await page.locator('main').innerText()).match(/riga-[a-d]/g))
+      .poll(async () => (await page.getByTestId('inspector-pane').innerText()).match(/riga-[a-d]/g))
       .toEqual(['riga-b', 'riga-c', 'riga-d']);
   });
 });
@@ -469,8 +470,9 @@ test.describe('Secondo giro: bozza, porta e disposizione', () => {
     await expect(page.getByTestId('discovered-no-manifest')).toContainText('Nessun motore per questa architettura');
     await expect(page.getByTestId('discovered-context-input')).toHaveValue('');
     await expect(page.getByTestId('discovered-context-input')).toHaveAttribute('placeholder', 'non noto');
-    await port.fill('9500');
-    await expect(page.getByTestId('save-discovered-btn')).toBeDisabled();
+    // Senza manifesto suggerito il profilo non si può comporre: campi spenti e salvataggio negato
+    await expect(page.getByRole('button', { name: 'Salva profilo nella libreria' })).toBeDisabled();
+    await expect(port).toBeDisabled();
   });
 
   test('Velocità: dettagli a destra ed etichetta Calcolato della sua misura', async ({ page }) => {
@@ -493,17 +495,16 @@ test.describe('Secondo giro: bozza, porta e disposizione', () => {
       responses: { list_bench: [run('a', '2026-12-29T12:00:00'), run('b', '2026-12-28T12:00:00')] },
     });
     await page.goto('/?view=bench');
-    const row = page.locator('.bar-meta').first();
-    const rowBox = (await row.boundingBox())!;
-    const tagBox = (await row.getByTestId('bench-derived-summary').boundingBox())!;
-    const subBox = (await row.locator('.bar-sub').boundingBox())!;
-    expect(Math.abs(rowBox.x + rowBox.width - (tagBox.x + tagBox.width))).toBeLessThan(2);
-    expect(tagBox.x - (subBox.x + subBox.width)).toBeLessThan(12);
-
-    const item = page.locator('.delta-item', { hasText: 'Primo token' });
-    const itemBox = (await item.boundingBox())!;
-    const calcBox = (await item.getByTestId('bench-derived-ttftMs').boundingBox())!;
-    expect(calcBox.width).toBeLessThan(itemBox.width / 3);
+    // La marcatura sta accanto alla sua misura, nella classifica e nel confronto
+    const view = page.getByTestId('bench-view');
+    await view.getByRole('button', { name: 'Primo token', exact: true }).click();
+    const ranking = page.getByTestId('bench-cross-model').locator('.rk .v').first();
+    await expect(ranking.locator('small')).toHaveText('calcolato');
+    const values = page.getByTestId('bench-same-model').locator('dt:has-text("Primo token") + dd');
+    const tag = values.locator('small');
+    await expect(tag).toHaveText('calcolato');
+    expect((await tag.boundingBox())!.width).toBeLessThan((await values.boundingBox())!.width / 2);
+    await expect(page.getByTestId('bench-same-model').locator('dt:has-text("Decode") + dd small')).toHaveCount(0);
   });
 });
 
@@ -566,7 +567,7 @@ test.describe('Secondo giro: istanze del terminale vive quanto la sessione', () 
   test('risponde anche una sessione il cui riquadro non è mai stato mostrato', async ({ page }) => {
     await installFakeCore(page, { responses: { list_terminals: [session] } });
     await page.goto('/?view=settings');
-    await expect(page.locator('.shell')).toHaveAttribute('data-terminal-instances', '1');
+    await expect(page.locator('.app-shell')).toHaveAttribute('data-terminal-instances', '1');
     await send(page, '\x1b[6n');
     await expect.poll(() => lastWrite(page)).toBe('\x1b[1;1R');
   });
@@ -574,12 +575,12 @@ test.describe('Secondo giro: istanze del terminale vive quanto la sessione', () 
   test('chiudendo la sessione non resta nessuna istanza', async ({ page }) => {
     await installFakeCore(page, { responses: { open_harness: session } });
     await openTerminal(page);
-    const shell = page.locator('.shell');
+    const shell = page.locator('.app-shell');
     await expect(shell).toHaveAttribute('data-terminal-instances', '1');
     await page.getByTestId('nav-settings').click();
     await expect(shell).toHaveAttribute('data-terminal-instances', '1');
     await page.getByTestId('nav-harnesses').click();
-    await page.getByRole('button', { name: 'Chiudi terminale claude-code' }).click();
+    await page.getByRole('button', { name: 'Chiudi terminale Claude Code' }).click();
     await page.getByTestId('confirm-modal-ok').click();
     await expect(shell).toHaveAttribute('data-terminal-instances', '0');
     await expect(page.locator('.xterm')).toHaveCount(0);

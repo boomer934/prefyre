@@ -39,10 +39,13 @@ import {
   createUserChatMessage,
   type ChatMessageItem,
 } from '../utils/chat';
+import { requestWindowClose } from '../utils/windowControls';
 import { decodeBase64ToBytes, TERMINAL_COLS, TERMINAL_ROWS } from '../utils/terminal';
 
 export type NavView = 'monitor' | 'library' | 'harnesses' | 'bench' | 'chat' | 'settings';
 export type DetailsDockTab = 'requests' | 'engine' | 'build' | 'settings' | 'logs';
+
+export type PopoverId = 'now' | 'sort' | 'more' | 'rec' | 'hin' | 'sim';
 
 export type SectionKey =
   | 'models'
@@ -204,7 +207,7 @@ export function createAppState(injectedApi?: PrefyreApi) {
   let logs = $state<string[]>([]);
   let engineRecords = $state<EngineRecords | null>(null);
   let expertMap = $state<ExpertMap | null>(null);
-  let activeDockTab = $state<DetailsDockTab>('requests');
+  let activeDockTab = $state<DetailsDockTab>(initialParams.details ?? 'requests');
   let lastExpertMapFetchMs = 0;
   let harnesses = $state<HarnessInfo[]>([]);
   let terminals = $state<TerminalSession[]>([]);
@@ -230,7 +233,14 @@ export function createAppState(injectedApi?: PrefyreApi) {
     theme: { preset: DEFAULT_THEME_PRESET, custom: null },
   });
 
-  let detailsOpen = $state(typeof window !== 'undefined' ? window.innerHeight >= 1020 : true);
+  // L'ispettore parte chiuso; `?details=` lo apre sulla scheda chiesta
+  let detailsOpen = $state(initialParams.details !== null);
+  let sidebarCollapsed = $state(typeof window !== 'undefined' && window.innerWidth < 1180);
+  let sidebarForced = false;
+  let activePopover = $state<PopoverId | null>(null);
+  let quitConfirmOpen = $state(false);
+  let harnessesSelectedId = $state<HarnessId>('claude-code');
+  let harnessesModelId = $state<string | null>(null);
   let themeModalOpen = $state(false);
   let cmdOpen = $state(false);
   let currentScenario = $state<MockScenarioId>(initialParams.scenario);
@@ -238,6 +248,13 @@ export function createAppState(injectedApi?: PrefyreApi) {
   let systemReducedMotion = $state(false);
   let pageHidden = $state(false);
   let inspectedModelId = $state<string | null>(null);
+  /** Cresce a ogni richiesta esplicita di dettaglio, anche se il modello è già quello scelto. */
+  let inspectRequest = $state(0);
+
+  function inspectModel(id: string): void {
+    inspectedModelId = id;
+    inspectRequest++;
+  }
 
   let toasts = $state<ToastItem[]>([]);
   let errorBanner = $state<GlobalErrorBanner | null>(null);
@@ -347,26 +364,23 @@ export function createAppState(injectedApi?: PrefyreApi) {
   const toastDurations: Record<string, number> = {};
   const toastTimers: Record<string, ReturnType<typeof setTimeout>> = {};
 
-  /**
-   * Un avviso scade solo mentre lo si vede. Coperto da un errore o da un avviso
-   * più recente, aspetta, e quando torna davanti riparte per intero.
-   */
+  /** Gli avvisi stanno in pila, tutti visibili: ognuno scade per conto suo dal proprio arrivo. */
   function scheduleExpiry(): void {
-    const shown = toasts.some((t) => t.tone === 'err') ? undefined : toasts.at(-1);
     for (const [id, timer] of Object.entries(toastTimers)) {
-      if (id !== shown?.id) {
+      if (!toasts.some((t) => t.id === id)) {
         clearTimeout(timer);
         delete toastTimers[id];
       }
     }
-    if (!shown || shown.id in toastTimers) return;
-    const duration = toastDurations[shown.id];
-    if (duration === undefined) return;
-    toastTimers[shown.id] = setTimeout(() => dismissToast(shown.id), duration);
+    for (const t of toasts) {
+      const duration = toastDurations[t.id];
+      if (duration === undefined || t.id in toastTimers) continue;
+      toastTimers[t.id] = setTimeout(() => dismissToast(t.id), duration);
+    }
   }
 
-  /** Un errore resta finché non lo si chiude: nascosto o no, non scade da solo. */
-  function pushToast(toast: Omit<ToastItem, 'id'>, durationMs = 3600): string {
+  /** Gli errori restano finché non si chiudono (durata 0); gli altri avvisi spariscono. */
+  function pushToast(toast: Omit<ToastItem, 'id'>, durationMs = toast.tone === 'err' ? 0 : 4200): string {
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     // lo stesso avviso ripetuto non si accumula
     let next = [...toasts.filter((t) => t.title !== toast.title || t.detail !== toast.detail), { ...toast, id }];
@@ -377,7 +391,7 @@ export function createAppState(injectedApi?: PrefyreApi) {
       next = next.filter((_, i) => i !== drop);
     }
     toasts = next;
-    if (durationMs > 0) toastDurations[id] = durationMs;
+    if (durationMs > 0 && toast.tone !== 'err') toastDurations[id] = durationMs;
     scheduleExpiry();
     return id;
   }
@@ -538,23 +552,26 @@ export function createAppState(injectedApi?: PrefyreApi) {
     onSuccess(value);
   }
 
-  async function refreshAllSections(): Promise<void> {
-    const logMark = eventVersion.logs ?? 0;
-    await Promise.allSettled([
+  const sectionLoaders: Record<Exclude<SectionKey, 'engineRecords' | 'expertMap'>, () => Promise<void>> = {
+    models: () =>
       loadSection('models', () => api.invoke('list_models'), (m) => {
         models = m;
       }),
+    discovered: () =>
       loadSection('discovered', () => api.invoke('discover_models'), (d) => {
         discoveredModels = d;
       }),
+    runState: () =>
       loadSection('runState', () => api.invoke('get_run_state'), (rs) => {
         lastSessionKey = sessionKeyForRunState(rs);
         runState = rs;
         runStateKnown = true;
       }),
+    externalEngines: () =>
       loadSection('externalEngines', () => api.invoke('list_external_engines'), (ext) => {
         externalEngines = ext;
       }),
+    history: () =>
       loadSection(
         'history',
         () => api.invoke('get_history', { seconds: 120 }),
@@ -569,6 +586,7 @@ export function createAppState(injectedApi?: PrefyreApi) {
           },
         },
       ),
+    requests: () =>
       loadSection(
         'requests',
         () => api.invoke('get_requests', { limit: 20 }),
@@ -582,10 +600,13 @@ export function createAppState(injectedApi?: PrefyreApi) {
           },
         },
       ),
+    buildInfo: () =>
       loadSection('buildInfo', () => api.invoke('get_build_info'), (bInfo) => {
         buildInfo = bInfo;
       }),
-      loadSection(
+    logs: () => {
+      const logMark = eventVersion.logs ?? 0;
+      return loadSection(
         'logs',
         () => api.invoke('get_logs', { limit: 120 }),
         (lg) => {
@@ -599,10 +620,13 @@ export function createAppState(injectedApi?: PrefyreApi) {
             logs = mergeLogs(lg, logs.slice(-arrived));
           },
         },
-      ),
+      );
+    },
+    harnesses: () =>
       loadSection('harnesses', () => api.invoke('list_harnesses'), (harn) => {
         harnesses = harn;
       }),
+    terminals: () =>
       loadSection('terminals', () => api.invoke('list_terminals'), (terms) => {
         const incoming = terms
           .filter((t) => !closedTerminalIds.has(t.id))
@@ -613,6 +637,7 @@ export function createAppState(injectedApi?: PrefyreApi) {
           activeTerminalId = terminals[0].id;
         }
       }),
+    bench: () =>
       loadSection(
         'bench',
         () => api.invoke('list_bench'),
@@ -626,6 +651,7 @@ export function createAppState(injectedApi?: PrefyreApi) {
           },
         },
       ),
+    settings: () =>
       loadSection('settings', () => api.invoke('get_settings'), (set) => {
         settingsLoaded = true;
         resolveError('settings-load');
@@ -638,7 +664,88 @@ export function createAppState(injectedApi?: PrefyreApi) {
           settings = set;
         }
       }),
-    ]);
+  };
+
+  async function refreshAllSections(): Promise<void> {
+    await Promise.allSettled(Object.values(sectionLoaders).map((load) => load()));
+  }
+
+  /** "Riprova" degli avvisi di sezione: rilegge solo quella; l'errore si toglie se riesce. */
+  async function retrySection(section: SectionKey): Promise<void> {
+    if (section === 'engineRecords' || section === 'expertMap') {
+      // fuori da un modello pronto il dato non esiste: non resta un errore da mostrare
+      if (runState.state !== 'ready') setSectionError(section, null);
+      else if (section === 'engineRecords') await loadEngineRecords();
+      else await loadExpertMapIfAllowed(true);
+      return;
+    }
+    await sectionLoaders[section]();
+  }
+
+  /** Scenario simulato "sezione non aggiornata": l'elenco resta quello letto, con l'avviso. */
+  function showMockSectionError(): void {
+    navigate('library');
+    setSectionError('models', {
+      code: 'io',
+      message: 'Impossibile leggere i modelli: accesso negato alla cartella dei profili.',
+      detail: null,
+    });
+  }
+
+  function openExternalModal(): void {
+    activePopover = null;
+    externalModalOpen = true;
+  }
+
+  function hasOpenModal(): boolean {
+    return (
+      themeModalOpen ||
+      externalModalOpen ||
+      cmdOpen ||
+      quitConfirmOpen ||
+      (typeof document !== 'undefined' &&
+        document.querySelector('[aria-modal="true"]') !== null)
+    );
+  }
+
+  function toggleSidebar(): void {
+    sidebarForced = true;
+    sidebarCollapsed = !sidebarCollapsed;
+  }
+
+  function toggleDetails(): void {
+    if (activeView === 'monitor') detailsOpen = !detailsOpen;
+  }
+
+  function togglePopover(id: PopoverId): void {
+    activePopover = activePopover === id ? null : id;
+  }
+
+  function closePopover(): void {
+    activePopover = null;
+  }
+
+  async function requestAppClose(): Promise<void> {
+    activePopover = null;
+    try {
+      if ((await requestWindowClose()) === 'tauri') return;
+    } catch (err) {
+      reportError(err, 'Chiusura non riuscita', 'Riprova dal menu nell’area di notifica.', undefined, 'app-close');
+      return;
+    }
+    if (terminals.some((t) => t.alive) || activeChatId !== null || benchProgress !== null) {
+      quitConfirmOpen = true;
+    } else {
+      pushToast({ tone: 'info', title: 'Nel browser la finestra non si chiude da qui' });
+    }
+  }
+
+  function openHarnessView(harnessId: HarnessId, modelId?: string | null): void {
+    harnessesSelectedId = harnessId;
+    if (modelId !== undefined) harnessesModelId = modelId;
+    activeTerminalId = null;
+    activePopover = null;
+    navigate('harnesses');
   }
 
   function init(): () => void {
@@ -683,12 +790,50 @@ export function createAppState(injectedApi?: PrefyreApi) {
 
     const onKeyDown = (ev: KeyboardEvent) => {
       if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'k') {
+        const otherModalOpen =
+          themeModalOpen ||
+          externalModalOpen ||
+          (typeof document !== 'undefined' &&
+            document.querySelector(
+              '[aria-modal="true"]:not([data-testid="command-palette"])',
+            ) !== null);
+        if (otherModalOpen) {
+          ev.preventDefault();
+          return;
+        }
         ev.preventDefault();
+        activePopover = null;
         cmdOpen = !cmdOpen;
+        return;
+      }
+      if (ev.key === 'Escape' && activePopover !== null) {
+        ev.preventDefault();
+        activePopover = null;
+        return;
+      }
+      if (!(ev.ctrlKey || ev.metaKey) || ev.shiftKey || ev.altKey) return;
+      const key = ev.key.toLowerCase();
+      if (key !== 'b' && key !== 'i') return;
+      // Nel terminale Ctrl+B e Ctrl+I (Tab) appartengono al programma che ci gira
+      const target = ev.target as Element | null;
+      if (target?.closest?.('.xterm') || hasOpenModal()) return;
+      if (key === 'b') {
+        ev.preventDefault();
+        toggleSidebar();
+      } else if (activeView === 'monitor') {
+        ev.preventDefault();
+        toggleDetails();
       }
     };
     if (typeof window !== 'undefined') {
       window.addEventListener('keydown', onKeyDown);
+    }
+
+    const onResize = () => {
+      if (!sidebarForced) sidebarCollapsed = window.innerWidth < 1180;
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('resize', onResize);
     }
 
     async function safeListen<K extends keyof import('../contract').Events>(
@@ -816,9 +961,11 @@ export function createAppState(injectedApi?: PrefyreApi) {
 
       await refreshAllSections();
 
+      if (!disposed && api.isMock && initialParams.scenario === 'section-error') showMockSectionError();
+
       if (!disposed && initialParams.scenario === 'external-conflict' && externalEngines.length > 0) {
         externalPendingModelId = modelIdForExternalEngine(externalEngines[0]);
-        externalModalOpen = true;
+        openExternalModal();
       }
     })();
 
@@ -831,6 +978,7 @@ export function createAppState(injectedApi?: PrefyreApi) {
       }
       if (typeof window !== 'undefined') {
         window.removeEventListener('keydown', onKeyDown);
+        window.removeEventListener('resize', onResize);
       }
       for (const u of unsubs) {
         try {
@@ -915,7 +1063,7 @@ export function createAppState(injectedApi?: PrefyreApi) {
       const conflict = target ? exts.find((e) => e.port === target.manifest.endpoint.port) : exts[0];
       if (conflict) {
         externalPendingModelId = id;
-        externalModalOpen = true;
+        openExternalModal();
         return;
       }
     } catch {
@@ -935,7 +1083,7 @@ export function createAppState(injectedApi?: PrefyreApi) {
           // keep last known
         }
         externalPendingModelId = id;
-        externalModalOpen = true;
+        openExternalModal();
         return;
       }
       reportError(
@@ -979,7 +1127,7 @@ export function createAppState(injectedApi?: PrefyreApi) {
     try {
       externalEngines = await api.invoke('list_external_engines');
       externalPendingModelId = null;
-      externalModalOpen = true;
+      openExternalModal();
       resolveError('external-list');
     } catch (err) {
       reportError(err, 'Lettura dei motori esterni non riuscita', 'Impossibile interrogare i processi esterni attivi.', {
@@ -1421,6 +1569,17 @@ export function createAppState(injectedApi?: PrefyreApi) {
     }
   }
 
+  /** "Riprova" sotto una risposta in errore: toglie domanda e risposta e reinvia la domanda. */
+  async function retryLastChat(): Promise<void> {
+    const failed = chatMessages.at(-1);
+    if (activeChatId !== null || failed?.role !== 'assistant' || !failed.error) return;
+    const at = chatMessages.map((m) => m.role).lastIndexOf('user');
+    if (at < 0) return;
+    const prompt = chatMessages[at].content;
+    chatMessages = chatMessages.slice(0, at);
+    await sendChatPrompt(prompt);
+  }
+
   async function cancelChat(): Promise<void> {
     if (!activeChatId) return;
     const id = activeChatId;
@@ -1476,14 +1635,17 @@ export function createAppState(injectedApi?: PrefyreApi) {
     currentScenario = id;
     history = [];
     api.setMockScenario?.(id);
-    if (id === 'first-open') {
+    if (id === 'section-error') {
+      externalModalOpen = false;
+      showMockSectionError();
+    } else if (id === 'first-open') {
       firstOpenDismissed = false;
       navigate('monitor');
     } else if (id === 'external-conflict') {
       void (async () => {
         externalEngines = await api.invoke('list_external_engines').catch(() => []);
         externalPendingModelId = externalEngines[0] ? modelIdForExternalEngine(externalEngines[0]) : null;
-        externalModalOpen = true;
+        openExternalModal();
       })();
     } else {
       externalModalOpen = false;
@@ -1496,7 +1658,7 @@ export function createAppState(injectedApi?: PrefyreApi) {
     refreshAllSections,
     retrySettingsLoad,
     applyThemeEffect() {
-      applyThemeToDocument(activeTheme);
+      applyThemeToDocument(activeTheme, document, { reducedMotion });
     },
 
     get activeView() {
@@ -1572,6 +1734,7 @@ export function createAppState(injectedApi?: PrefyreApi) {
       return externalModalOpen;
     },
     set externalModalOpen(v: boolean) {
+      if (v) activePopover = null;
       externalModalOpen = v;
     },
     get externalPendingModelId() {
@@ -1605,12 +1768,14 @@ export function createAppState(injectedApi?: PrefyreApi) {
       return themeModalOpen;
     },
     set themeModalOpen(v: boolean) {
+      if (v) activePopover = null;
       themeModalOpen = v;
     },
     get cmdOpen() {
       return cmdOpen;
     },
     set cmdOpen(v: boolean) {
+      if (v) activePopover = null;
       cmdOpen = v;
     },
     get currentScenario() {
@@ -1621,6 +1786,10 @@ export function createAppState(injectedApi?: PrefyreApi) {
     },
     get inspectedModel() {
       return inspectedModel;
+    },
+    inspectModel,
+    get inspectRequest() {
+      return inspectRequest;
     },
     get inspectedModelId() {
       return inspectedModelId;
@@ -1655,6 +1824,47 @@ export function createAppState(injectedApi?: PrefyreApi) {
     get activeChatId() {
       return activeChatId;
     },
+
+    get sidebarCollapsed() {
+      return sidebarCollapsed;
+    },
+    set sidebarCollapsed(v: boolean) {
+      sidebarForced = true;
+      sidebarCollapsed = v;
+    },
+    toggleSidebar,
+    toggleDetails,
+    get activePopover() {
+      return activePopover;
+    },
+    set activePopover(v: PopoverId | null) {
+      activePopover = v;
+    },
+    togglePopover,
+    closePopover,
+    get quitConfirmOpen() {
+      return quitConfirmOpen;
+    },
+    set quitConfirmOpen(v: boolean) {
+      if (v) activePopover = null;
+      quitConfirmOpen = v;
+    },
+    requestAppClose,
+    retrySection,
+    retryLastChat,
+    get harnessesSelectedId() {
+      return harnessesSelectedId;
+    },
+    set harnessesSelectedId(v: HarnessId) {
+      harnessesSelectedId = v;
+    },
+    get harnessesModelId() {
+      return harnessesModelId;
+    },
+    set harnessesModelId(v: string | null) {
+      harnessesModelId = v;
+    },
+    openHarnessView,
 
     pushToast,
     dismissToast,

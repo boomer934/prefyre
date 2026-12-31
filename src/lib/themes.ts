@@ -77,99 +77,99 @@ export const DEFAULT_CUSTOM_THEME: { from: string; to: string; angleDeg: number 
 };
 
 /**
- * 8 temi predefiniti a gradiente lineare chiaramente riconoscibili a colpo d'occhio:
- * - Predefinito: Banco di prova
- * - 6 scuri ben distinti (inclusi 4 cromatici decisi/vivaci: Acciaio artico, Forgia di rame, Foresta smeraldo, Blu Prussia, Cremisi vulcanico)
+ * 8 temi predefiniti puliti e ad alto contrasto:
+ * - Predefinito: Banco di prova (nero neutro e grafite, colore solo ai dati e agli stati)
+ * - 6 scuri ben distinti (distanza RGB > 22 su ogni coppia)
  * - 2 chiari (Carta svizzera, Sabbia solare)
  */
 export const THEME_PRESETS: readonly ThemePresetDefinition[] = [
   {
     id: 'banco-di-prova',
     name: 'Banco di prova',
-    character: 'Grafite calda e ottone',
+    character: 'Nero neutro e grafite',
     polarity: 'dark',
-    from: '#272018',
-    to: '#0F0D0B',
+    from: '#0B0B0D',
+    to: '#09090B',
     angleDeg: 135,
-    accentDecode: '#F0B342',
-    accentPrefill: '#49C7B0',
+    accentDecode: '#5C94FF',
+    accentPrefill: '#C865DC',
   },
   {
     id: 'acciaio-artico',
     name: 'Acciaio artico',
-    character: 'Fiordo ghiaccio e ciano',
+    character: 'Ardesia fredda e ciano',
     polarity: 'dark',
-    from: '#10354A',
-    to: '#071521',
+    from: '#0E2235',
+    to: '#09121A',
     angleDeg: 142,
-    accentDecode: '#43E6CD',
-    accentPrefill: '#6CBAFF',
+    accentDecode: '#5C94FF',
+    accentPrefill: '#C865DC',
   },
   {
     id: 'forgia-rame',
     name: 'Forgia di rame',
-    character: 'Terracotta viva e rame',
+    character: 'Grafite calda e rame',
     polarity: 'dark',
-    from: '#4A1F12',
-    to: '#160B08',
+    from: '#2E1A14',
+    to: '#120C0A',
     angleDeg: 130,
-    accentDecode: '#FF9B4F',
-    accentPrefill: '#4CD6BA',
+    accentDecode: '#5C94FF',
+    accentPrefill: '#C865DC',
   },
   {
     id: 'foresta-smeraldo',
     name: 'Foresta smeraldo',
-    character: 'Pino profondo e smeraldo',
+    character: 'Muschio scuro e smeraldo',
     polarity: 'dark',
-    from: '#0E3A28',
-    to: '#071610',
+    from: '#0E3525',
+    to: '#08120E',
     angleDeg: 148,
-    accentDecode: '#7AE882',
-    accentPrefill: '#F3C34B',
+    accentDecode: '#5C94FF',
+    accentPrefill: '#C865DC',
   },
   {
     id: 'blu-prussia',
     name: 'Blu Prussia',
-    character: 'Blu navale e ambra viva',
+    character: 'Notte blu e ambra',
     polarity: 'dark',
-    from: '#153166',
-    to: '#08132B',
+    from: '#182952',
+    to: '#090F1E',
     angleDeg: 140,
-    accentDecode: '#FFB84C',
-    accentPrefill: '#6AC8FF',
+    accentDecode: '#5C94FF',
+    accentPrefill: '#C865DC',
   },
   {
     id: 'cremisi-vulcanico',
     name: 'Cremisi vulcanico',
-    character: 'Granata vivo e brace',
+    character: 'Bordeaux scuro e magenta',
     polarity: 'dark',
-    from: '#4C1328',
-    to: '#17080F',
+    from: '#3F1426',
+    to: '#13090E',
     angleDeg: 132,
-    accentDecode: '#FF7D5C',
-    accentPrefill: '#F8C652',
+    accentDecode: '#5C94FF',
+    accentPrefill: '#C865DC',
   },
   {
     id: 'carta-svizzera',
     name: 'Carta svizzera',
-    character: 'Alabastro e segnale',
+    character: 'Bianco neutro e grafite',
     polarity: 'light',
-    from: '#F7F8F5',
-    to: '#D5DFD4',
+    from: '#FAFAFA',
+    to: '#F2F2F4',
     angleDeg: 148,
-    accentDecode: '#C73312',
-    accentPrefill: '#1253B5',
+    accentDecode: '#2F6BF0',
+    accentPrefill: '#A637BD',
   },
   {
     id: 'sabbia-solare',
     name: 'Sabbia solare',
-    character: 'Lino caldo e ottanio',
+    character: 'Pietra calda e ottanio',
     polarity: 'light',
-    from: '#FDF5E7',
-    to: '#DFC7A4',
+    from: '#FAF7F2',
+    to: '#EFEAE0',
     angleDeg: 135,
-    accentDecode: '#096962',
-    accentPrefill: '#B54812',
+    accentDecode: '#2F6BF0',
+    accentPrefill: '#A637BD',
   },
 ] as const;
 
@@ -262,136 +262,112 @@ export function minContrastAgainstSamples(fgHex: string, bgSamples: readonly str
   return minCr;
 }
 
-function rgbToHsl({ r, g, b }: Rgb): { h: number; s: number; l: number } {
-  const rn = r / 255;
-  const gn = g / 255;
-  const bn = b / 255;
-  const max = Math.max(rn, gn, bn);
-  const min = Math.min(rn, gn, bn);
-  const l = (max + min) / 2;
-  let h = 0;
-  let s = 0;
-  if (max !== min) {
-    const d = max - min;
-    s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
-    switch (max) {
-      case rn:
-        h = (gn - bn) / d + (gn < bn ? 6 : 0);
-        break;
-      case gn:
-        h = (bn - rn) / d + 2;
-        break;
-      default:
-        h = (rn - gn) / d + 4;
-        break;
-    }
-    h *= 60;
-  }
-  return { h, s, l };
-}
+const DARK_ON_INK = '#111113';
 
-function hslToRgb(h: number, s: number, l: number): Rgb {
-  const hn = ((h % 360) + 360) % 360;
-  const c = (1 - Math.abs(2 * l - 1)) * s;
-  const x = c * (1 - Math.abs(((hn / 60) % 2) - 1));
-  const m = l - c / 2;
-  let r = 0;
-  let g = 0;
-  let b = 0;
-  if (hn < 60) {
-    r = c;
-    g = x;
-  } else if (hn < 120) {
-    r = x;
-    g = c;
-  } else if (hn < 180) {
-    g = c;
-    b = x;
-  } else if (hn < 240) {
-    g = x;
-    b = c;
-  } else if (hn < 300) {
-    r = x;
-    b = c;
-  } else {
-    r = c;
-    b = x;
-  }
+/** Token del prototipo per un gradiente già deciso (porting di `temaDa()` in app.js). */
+function temaDa(from: string, to: string, angleDeg: number, light: boolean) {
+  const mix = mixHex;
+  const k = light ? '#000000' : '#FFFFFF';
+  const ink = light ? '#1A1A1D' : '#F5F5F7';
+  const panel = light ? mix(from, '#FFFFFF', 0.9) : mix(to, k, 0.062);
+  const raised = light ? mix(from, '#FFFFFF', 0.95) : mix(to, k, 0.115);
+  const side = light ? mix(to, k, 0.022) : mix(from, k, 0.04);
+  const selected = mix(raised, k, 0.1);
+  // Il testo secondario si schiarisce o scurisce finché regge su ogni superficie, anche sopra il riempimento dei controlli
+  const worst = [
+    ...sampleGradient(from, to, 5),
+    side,
+    panel,
+    raised,
+    mix(raised, k, 0.14),
+    mix(side, k, 0.08),
+    mix(from, k, 0.08),
+  ];
+  const reach = (c: string, min: number, over: readonly string[] = worst) => {
+    let o = c;
+    for (let i = 0; i < 30 && minContrastAgainstSamples(o, over) < min; i++) o = mix(o, ink, 0.07);
+    return o;
+  };
+  const ink2 = reach(mix(ink, to, 0.42), 4.6);
+  const ok = reach(light ? '#157F3C' : '#3ECF73', 4.5);
+  const warn = reach(light ? '#8F5F00' : '#F2BD3F', 4.5);
+  const err = reach(light ? '#C41F33' : '#FF6B72', 4.5);
+  const warnBg = mix(panel, warn, 0.12);
+  const errBg = mix(panel, err, 0.12);
+  const rgba = (a: number) => (light ? `rgb(0 0 0 / ${a})` : `rgb(255 255 255 / ${a})`);
+  const vars: Record<string, string> = {
+    '--from': from,
+    '--to': to,
+    '--canvas': `linear-gradient(${angleDeg}deg, ${from}, ${to})`,
+    '--ink': ink,
+    '--on-ink': light ? '#FFFFFF' : DARK_ON_INK,
+    '--ink-2': ink2,
+    '--ink-3': mix(ink, to, light ? 0.5 : 0.52),
+    '--m-side': side,
+    '--m-panel': panel,
+    '--m-raised': raised,
+    '--m-now': light ? '#FFFFFF' : mix(to, k, 0.085),
+    '--m-log': light ? mix(to, k, 0.035) : mix(to, '#000000', 0.35),
+    '--m-bar': `${from}d9`,
+    '--m-pop': `${raised}ee`,
+    '--scrim': light ? 'rgb(20 20 24 / .28)' : 'rgb(0 0 0 / .55)',
+    '--line': light ? 'rgb(0 0 0 / .09)' : 'rgb(255 255 255 / .085)',
+    '--line-2': light ? 'rgb(0 0 0 / .16)' : 'rgb(255 255 255 / .18)',
+    '--hover': light ? 'rgb(0 0 0 / .04)' : 'rgb(255 255 255 / .05)',
+    '--fill-0': rgba(light ? 0.032 : 0.045),
+    '--fill': rgba(light ? 0.06 : 0.085),
+    '--fill-2': rgba(light ? 0.1 : 0.13),
+    '--fill-3': rgba(light ? 0.17 : 0.22),
+    '--thumb': light ? '#FFFFFF' : mix(to, k, 0.3),
+    '--shadow': light
+      ? '0 0 0 .5px rgb(0 0 0 / .12), 0 18px 50px -8px rgb(0 0 0 / .24), 0 4px 12px rgb(0 0 0 / .06)'
+      : '0 0 0 1px rgb(255 255 255 / .09), 0 24px 60px -8px rgb(0 0 0 / .7), 0 4px 14px rgb(0 0 0 / .3)',
+    '--vram': light ? '#2F6BF0' : '#5C94FF',
+    '--ram': light ? '#A637BD' : '#C865DC',
+    '--ssd': light ? '#C96A0A' : '#E8953A',
+    '--ok': ok,
+    '--ok-fill': light ? '#2AA556' : '#2FAE5D',
+    '--warn': warn,
+    '--err': err,
+    '--err-fill': '#CF2F3D',
+    '--focus': light ? '#2F6BF0' : '#7EAAFF',
+    '--chev': `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23${ink2.slice(1)}' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 9.500L12 5.500l4 4M8 14.500l4 4 4-4'/%3E%3C/svg%3E")`,
+  };
   return {
-    r: (r + m) * 255,
-    g: (g + m) * 255,
-    b: (b + m) * 255,
+    vars,
+    ink,
+    ink2,
+    panel,
+    raised,
+    side,
+    selected,
+    warnBg,
+    errBg,
+    warnInk: reach(warn, 4.5, [...worst, warnBg]),
+    errInk: reach(err, 4.5, [...worst, errBg]),
+    min: Math.min(minContrastAgainstSamples(ink, worst), minContrastAgainstSamples(ink2, worst)),
   };
 }
 
-/**
- * Regola un inchiostro lungo l'asse verso il suo estremo (bianco o nero)
- * finché raggiunge almeno `targetCr` su tutti gli sfondi forniti.
- */
-function ensureInkContrast(
-  baseInk: string,
-  targetExtreme: string,
-  backgrounds: readonly string[],
-  targetCr: number,
-): string {
-  if (minContrastAgainstSamples(baseInk, backgrounds) >= targetCr) {
-    return baseInk;
+/** Porting di `calcolaTema()`: scurisce (o schiarisce) i colori troppo medi finché il testo regge. */
+function calcolaTema(rawFrom: string, rawTo: string, angleDeg: number) {
+  const light = relativeLuminance(rawFrom) > 0.35;
+  let from = rawFrom;
+  let to = rawTo;
+  let alpha = 0;
+  let t = temaDa(from, to, angleDeg, light);
+  for (let k = 1; k <= 24 && t.min < 4.5; k++) {
+    alpha = k * 0.04;
+    const toward = light ? '#FFFFFF' : '#000000';
+    from = mixHex(rawFrom, toward, alpha);
+    to = mixHex(rawTo, toward, alpha);
+    t = temaDa(from, to, angleDeg, light);
   }
-  for (let i = 1; i <= 40; i++) {
-    const candidate = mixHex(baseInk, targetExtreme, i / 40);
-    if (minContrastAgainstSamples(candidate, backgrounds) >= targetCr) {
-      return candidate;
-    }
-  }
-  return targetExtreme;
+  return { ...t, light, from, to, alpha: Number(alpha.toFixed(2)) };
 }
 
-/**
- * Sceglie l'inchiostro migliore (#121110 oppure #FFFFFF) per testo sopra un accento pieno.
- */
-function bestButtonInk(accentHex: string): string {
-  const darkInk = '#11100F';
-  const lightInk = '#FFFFFF';
-  return contrastRatio(darkInk, accentHex) >= contrastRatio(lightInk, accentHex)
-    ? darkInk
-    : lightInk;
-}
-
-/**
- * Garantisce che un colore di accento usato su sfondi abbia almeno `minBgCr` contro lo sfondo
- * E un inchiostro di pulsante leggibile (`>= 4.5:1`).
- */
-function calibrateAccent(
-  accentHex: string,
-  polarity: ThemePolarity,
-  backgrounds: readonly string[],
-): { accent: string; ink: string } {
-  const extreme = polarity === 'dark' ? '#FFFFFF' : '#11100F';
-  let current = normalizeHex(accentHex);
-  for (let i = 0; i <= 30; i++) {
-    const candidate = i === 0 ? current : mixHex(current, extreme, i / 30);
-    const bgCr = minContrastAgainstSamples(candidate, backgrounds);
-    const ink = bestButtonInk(candidate);
-    const btnCr = contrastRatio(ink, candidate);
-    if (bgCr >= 4.55 && btnCr >= 4.55) {
-      return { accent: candidate, ink };
-    }
-  }
-  current = ensureInkContrast(current, extreme, backgrounds, 4.55);
-  return { accent: current, ink: bestButtonInk(current) };
-}
-
-function choosePolarity(rawFrom: string, rawTo: string, forcedPolarity?: ThemePolarity): ThemePolarity {
-  if (forcedPolarity) return forcedPolarity;
-  const samples = sampleGradient(rawFrom, rawTo, 5);
-  const darkInkMin = minContrastAgainstSamples('#F5F2EC', samples);
-  const lightInkMin = minContrastAgainstSamples('#121413', samples);
-  if (Math.abs(darkInkMin - lightInkMin) > 0.35) {
-    return lightInkMin > darkInkMin ? 'light' : 'dark';
-  }
-  const avgLum = (relativeLuminance(rawFrom) + relativeLuminance(rawTo)) / 2;
-  return avgLum > 0.32 ? 'light' : 'dark';
-}
+const bestInk = (bg: string) =>
+  contrastRatio('#FFFFFF', bg) >= contrastRatio(DARK_ON_INK, bg) ? '#FFFFFF' : DARK_ON_INK;
 
 function buildResolvedTheme(params: {
   id: string;
@@ -400,144 +376,98 @@ function buildResolvedTheme(params: {
   from: string;
   to: string;
   angleDeg: number;
-  polarity?: ThemePolarity;
-  accentDecode?: string;
-  accentPrefill?: string;
 }): ResolvedTheme {
-  const rawFrom = normalizeHex(params.from, '#1F1A15');
-  const rawTo = normalizeHex(params.to, '#0E0D0C');
-  const angleDeg = Number.isFinite(params.angleDeg)
-    ? ((Math.round(params.angleDeg) % 360) + 360) % 360
-    : 135;
+  const rawFrom = normalizeHex(params.from, DEFAULT_CUSTOM_THEME.from);
+  const rawTo = normalizeHex(params.to, DEFAULT_CUSTOM_THEME.to);
+  const angleDeg = Number.isFinite(params.angleDeg) ? params.angleDeg : DEFAULT_CUSTOM_THEME.angleDeg;
+  const t = calcolaTema(rawFrom, rawTo, angleDeg);
+  const v = t.vars;
+  const polarity: ThemePolarity = t.light ? 'light' : 'dark';
 
-  const polarity = choosePolarity(rawFrom, rawTo, params.polarity);
-  const isDark = polarity === 'dark';
+  const inkPrimary = t.ink;
+  const inkSecondary = mixHex(t.ink2, t.ink, 0.3);
+  const inkMuted = t.ink2;
+  const surfaceHex = t.panel;
+  const surface2Hex = t.raised;
+  const railHex = t.side;
+  const libraryHex = t.side;
+  const selectedRowHex = t.selected;
+  const chamberHex = v['--m-log']; // fondo del terminale e della camera
 
-  const rawSamples = sampleGradient(rawFrom, rawTo, 5);
-  const basePrimary = isDark ? '#F4F0E8' : '#141715';
-  const baseSecondary = isDark ? '#C9C2B6' : '#353C37';
-  const baseMuted = isDark ? '#A59E92' : '#4C544E';
-  const inkExtreme = isDark ? '#FFFFFF' : '#0B0C0B';
-  const veilAnchor = isDark ? '#0D0C0B' : '#F6F5F1';
+  const accentDecode = v['--vram'];
+  const accentPrefill = v['--ram'];
+  const accentDecodeInk = bestInk(accentDecode);
+  const accentPrefillInk = bestInk(accentPrefill);
+  const accentOk = v['--ok'];
+  const accentWarn = v['--warn'];
+  const accentErr = v['--err'];
+  const btnPrimaryBg = inkPrimary;
+  const btnPrimaryInk = v['--on-ink'];
 
-  const rawMinPrimaryContrast = minContrastAgainstSamples(basePrimary, rawSamples);
-
-  // Calcola il minimo velo di stabilizzazione necessario affinché ANCHE il testo primario/secondario/attenuato
-  // sia garantito >= 4,5:1 lungo TUTTO il gradiente (es. #000000 -> #FFFFFF o #808080 -> #808080).
-  let veilAlpha = 0;
-  let effectiveFrom = rawFrom;
-  let effectiveTo = rawTo;
-
-  const checkGradientSupportsAA = (fromC: string, toC: string): boolean => {
-    const s = sampleGradient(fromC, toC, 5);
-    // Verifica che l'inchiostro estremo raggiunga >= 6.5 su ogni punto (lascia margine reale per secondario e attenuato >= 4.5)
-    return minContrastAgainstSamples(inkExtreme, s) >= 6.6;
+  const soft = (hex: string) => rgbToRgbaString(hex, t.light ? 0.12 : 0.16);
+  const cssVars: Record<string, string> = {
+    ...v,
+    // Alias legacy usati da FlowChamber, camera e XtermPane
+    '--grad-from': t.from,
+    '--grad-to': t.to,
+    '--grad-raw-from': rawFrom,
+    '--grad-raw-to': rawTo,
+    '--grad-angle': `${angleDeg}deg`,
+    '--bg-app': v['--canvas'],
+    '--bg-canvas': t.from,
+    '--bg-rail': railHex,
+    '--bg-library': libraryHex,
+    '--bg-surface': surfaceHex,
+    '--bg-surface-2': surface2Hex,
+    '--bg-elevated': surface2Hex,
+    '--bg-chamber': chamberHex,
+    '--bg-hover': v['--hover'],
+    '--bg-selected': selectedRowHex,
+    '--border-hairline': v['--line'],
+    '--border-strong': v['--line-2'],
+    '--ink-primary': inkPrimary,
+    '--ink-secondary': inkSecondary,
+    '--ink-muted': inkMuted,
+    '--btn-primary-bg': btnPrimaryBg,
+    '--btn-primary-ink': btnPrimaryInk,
+    '--btn-primary-hover': mixHex(btnPrimaryBg, t.to, 0.12),
+    '--bar-primary': inkPrimary,
+    '--bar-secondary': inkMuted,
+    '--sparkline-stroke': accentDecode,
+    '--focus-ring': v['--focus'],
+    '--accent-decode': accentDecode,
+    '--accent-decode-ink': accentDecodeInk,
+    '--accent-decode-soft': soft(accentDecode),
+    '--accent-prefill': accentPrefill,
+    '--accent-prefill-ink': accentPrefillInk,
+    '--accent-prefill-soft': soft(accentPrefill),
+    '--accent-ok': accentOk,
+    '--accent-warn': accentWarn,
+    '--accent-warn-ink': t.warnInk,
+    '--accent-warn-soft': t.warnBg,
+    '--accent-err': accentErr,
+    '--accent-err-ink': t.errInk,
+    '--accent-err-soft': t.errBg,
   };
 
-  if (!checkGradientSupportsAA(effectiveFrom, effectiveTo)) {
-    for (let step = 1; step <= 44; step++) {
-      const alpha = step * 0.02;
-      const candFrom = mixHex(rawFrom, veilAnchor, alpha);
-      const candTo = mixHex(rawTo, veilAnchor, alpha);
-      if (checkGradientSupportsAA(candFrom, candTo)) {
-        veilAlpha = Number(alpha.toFixed(2));
-        effectiveFrom = candFrom;
-        effectiveTo = candTo;
-        break;
-      }
-    }
-    if (veilAlpha === 0) {
-      veilAlpha = 0.88;
-      effectiveFrom = mixHex(rawFrom, veilAnchor, veilAlpha);
-      effectiveTo = mixHex(rawTo, veilAnchor, veilAlpha);
-    }
-  }
-
-  const gradSamples = sampleGradient(effectiveFrom, effectiveTo, 5);
-  const midGrad = mixHex(effectiveFrom, effectiveTo, 0.5);
-
-  // Superfici derivate armonicamente dal punto medio del gradiente
-  const railHex = isDark ? mixHex(midGrad, '#070707', 0.42) : mixHex(midGrad, '#FFFFFF', 0.46);
-  const libraryHex = isDark ? mixHex(midGrad, '#090909', 0.36) : mixHex(midGrad, '#FFFFFF', 0.42);
-  const surfaceHex = isDark ? mixHex(midGrad, '#1D1B1A', 0.35) : mixHex(midGrad, '#FFFFFF', 0.64);
-  const surface2Hex = isDark ? mixHex(midGrad, '#2A2724', 0.45) : mixHex(midGrad, '#FFFFFF', 0.78);
-  const chamberHex = isDark ? mixHex(effectiveTo, '#060606', 0.48) : mixHex(effectiveFrom, '#FFFFFF', 0.52);
-
-  // Accenti: per i preset usa quelli progettati; per custom li deriva armonicamente dalla tinta scelta
-  let rawDecode = params.accentDecode;
-  let rawPrefill = params.accentPrefill;
-  if (!rawDecode || !rawPrefill) {
-    const hsl = rgbToHsl(hexToRgb(rawFrom));
-    const baseHue = hsl.s < 0.08 ? 38 : (hsl.h + 32) % 360;
-    const prefillHue = (baseHue + 148) % 360;
-    rawDecode = rgbToHex(hslToRgb(baseHue, isDark ? 0.84 : 0.78, isDark ? 0.63 : 0.38));
-    rawPrefill = rgbToHex(hslToRgb(prefillHue, isDark ? 0.72 : 0.76, isDark ? 0.60 : 0.36));
-  }
-
-  const decodeCal = calibrateAccent(rawDecode, polarity, [surfaceHex, chamberHex, ...gradSamples]);
-  const prefillCal = calibrateAccent(rawPrefill, polarity, [surfaceHex, chamberHex, ...gradSamples]);
-
-  // Riga selezionata/attiva compositata realmente sopra libraryHex (alpha calibrata per AA >= 4,5:1)
-  const selectedAlpha = isDark ? 0.14 : 0.12;
-  const selectedRowHex = mixHex(libraryHex, decodeCal.accent, selectedAlpha);
-
-  // Verifica che anche le superfici e la riga selezionata abbiano contrasto >= 4,5:1
-  const allBackgrounds = [
-    ...gradSamples,
+  const backgrounds = [
+    ...sampleGradient(t.from, t.to, 5),
     railHex,
-    libraryHex,
     surfaceHex,
     surface2Hex,
     selectedRowHex,
     chamberHex,
   ];
-
-  // Calibra i 3 livelli di inchiostro in modo da garantire >= 4,55:1 su TUTTI gli sfondi (gradiente + superfici + riga attiva)
-  const inkPrimary = ensureInkContrast(basePrimary, inkExtreme, allBackgrounds, 7.2);
-  const inkSecondary = ensureInkContrast(baseSecondary, inkPrimary, allBackgrounds, 5.2);
-  const inkMuted = ensureInkContrast(baseMuted, inkPrimary, allBackgrounds, 4.65);
-
-  const accentOk = ensureInkContrast(isDark ? '#6DD486' : '#166F3A', inkExtreme, allBackgrounds, 4.65);
-
-  const accentWarn = isDark ? '#EE9E3C' : '#9C5205';
-  const accentWarnBg = isDark ? mixHex(surfaceHex, '#4A2B05', 0.52) : mixHex(surfaceHex, '#FCE8C5', 0.78);
-  const accentWarnInk = ensureInkContrast(
-    isDark ? '#FFE2B3' : '#572A00',
-    inkExtreme,
-    [accentWarnBg, surfaceHex, libraryHex, selectedRowHex, ...gradSamples],
-    5.6,
-  );
-
-  const accentErr = isDark ? '#F06452' : '#B92218';
-  const accentErrBg = isDark ? mixHex(surfaceHex, '#4B100D', 0.56) : mixHex(surfaceHex, '#FCDAD7', 0.8);
-  const accentErrInk = ensureInkContrast(
-    isDark ? '#FFD4CE' : '#6A0E09',
-    inkExtreme,
-    [accentErrBg, surfaceHex, libraryHex, selectedRowHex, ...gradSamples],
-    5.8,
-  );
-
-  const borderHairline = isDark
-    ? rgbToRgbaString(inkPrimary, 0.12)
-    : rgbToRgbaString(inkPrimary, 0.13);
-  const borderStrong = isDark
-    ? rgbToRgbaString(inkPrimary, 0.24)
-    : rgbToRgbaString(inkPrimary, 0.25);
-  const hoverBg = isDark
-    ? rgbToRgbaString(inkPrimary, 0.06)
-    : rgbToRgbaString(inkPrimary, 0.055);
-  const selectedBg = selectedRowHex;
-
-  // Calcolo reale del contrasto WCAG (nessun valore hardcoded!)
-  const minPrimaryContrast = minContrastAgainstSamples(inkPrimary, allBackgrounds);
-  const minSecondaryContrast = minContrastAgainstSamples(inkSecondary, allBackgrounds);
-  const minMutedContrast = minContrastAgainstSamples(inkMuted, allBackgrounds);
+  const minPrimaryContrast = minContrastAgainstSamples(inkPrimary, backgrounds);
+  const minSecondaryContrast = minContrastAgainstSamples(inkSecondary, backgrounds);
+  const minMutedContrast = minContrastAgainstSamples(inkMuted, backgrounds);
   const minAccentButtonContrast = Math.min(
-    contrastRatio(decodeCal.ink, decodeCal.accent),
-    contrastRatio(prefillCal.ink, prefillCal.accent),
+    contrastRatio(accentDecodeInk, accentDecode),
+    contrastRatio(accentPrefillInk, accentPrefill),
+    contrastRatio(btnPrimaryInk, btnPrimaryBg),
   );
-  const minWarnContrast = minContrastAgainstSamples(accentWarnInk, [accentWarnBg, surfaceHex, libraryHex]);
-  const minErrContrast = minContrastAgainstSamples(accentErrInk, [accentErrBg, surfaceHex, libraryHex]);
+  const minWarnContrast = minContrastAgainstSamples(t.warnInk, [t.warnBg, surfaceHex, libraryHex]);
+  const minErrContrast = minContrastAgainstSamples(t.errInk, [t.errBg, surfaceHex, libraryHex]);
   const minOverallContrast = Math.min(
     minPrimaryContrast,
     minSecondaryContrast,
@@ -546,40 +476,8 @@ function buildResolvedTheme(params: {
     minWarnContrast,
     minErrContrast,
   );
-
-  const cssVars: Record<string, string> = {
-    '--grad-from': effectiveFrom,
-    '--grad-to': effectiveTo,
-    '--grad-raw-from': rawFrom,
-    '--grad-raw-to': rawTo,
-    '--grad-angle': `${angleDeg}deg`,
-    '--bg-app': `linear-gradient(${angleDeg}deg, ${effectiveFrom} 0%, ${effectiveTo} 100%)`,
-    '--bg-rail': rgbToRgbaString(railHex, isDark ? 0.86 : 0.88),
-    '--bg-library': rgbToRgbaString(libraryHex, isDark ? 0.84 : 0.86),
-    '--bg-surface': rgbToRgbaString(surfaceHex, isDark ? 0.88 : 0.90),
-    '--bg-surface-2': rgbToRgbaString(surface2Hex, isDark ? 0.94 : 0.96),
-    '--bg-chamber': chamberHex,
-    '--bg-hover': hoverBg,
-    '--bg-selected': selectedBg,
-    '--border-hairline': borderHairline,
-    '--border-strong': borderStrong,
-    '--ink-primary': inkPrimary,
-    '--ink-secondary': inkSecondary,
-    '--ink-muted': inkMuted,
-    '--accent-decode': decodeCal.accent,
-    '--accent-decode-ink': decodeCal.ink,
-    '--accent-decode-soft': rgbToRgbaString(decodeCal.accent, isDark ? 0.16 : 0.12),
-    '--accent-prefill': prefillCal.accent,
-    '--accent-prefill-ink': prefillCal.ink,
-    '--accent-prefill-soft': rgbToRgbaString(prefillCal.accent, isDark ? 0.16 : 0.12),
-    '--accent-ok': accentOk,
-    '--accent-warn': accentWarn,
-    '--accent-warn-ink': accentWarnInk,
-    '--accent-warn-soft': accentWarnBg,
-    '--accent-err': accentErr,
-    '--accent-err-ink': accentErrInk,
-    '--accent-err-soft': accentErrBg,
-  };
+  const rawMinPrimaryContrast = minContrastAgainstSamples(inkPrimary, sampleGradient(rawFrom, rawTo, 5));
+  const round = (n: number) => Math.floor(n * 100) / 100;
 
   return {
     id: params.id,
@@ -588,8 +486,8 @@ function buildResolvedTheme(params: {
     polarity,
     rawFrom,
     rawTo,
-    from: effectiveFrom,
-    to: effectiveTo,
+    from: t.from,
+    to: t.to,
     angleDeg,
     surfaceHex,
     surface2Hex,
@@ -600,29 +498,29 @@ function buildResolvedTheme(params: {
     inkPrimary,
     inkSecondary,
     inkMuted,
-    accentDecode: decodeCal.accent,
-    accentDecodeInk: decodeCal.ink,
-    accentPrefill: prefillCal.accent,
-    accentPrefillInk: prefillCal.ink,
+    accentDecode,
+    accentDecodeInk,
+    accentPrefill,
+    accentPrefillInk,
     accentOk,
     accentWarn,
-    accentWarnInk,
-    accentWarnBg,
+    accentWarnInk: t.warnInk,
+    accentWarnBg: t.warnBg,
     accentErr,
-    accentErrInk,
-    accentErrBg,
+    accentErrInk: t.errInk,
+    accentErrBg: t.errBg,
     cssVars,
     contrast: {
-      minPrimaryContrast: Number(minPrimaryContrast.toFixed(2)),
-      minSecondaryContrast: Number(minSecondaryContrast.toFixed(2)),
-      minMutedContrast: Number(minMutedContrast.toFixed(2)),
-      minAccentButtonContrast: Number(minAccentButtonContrast.toFixed(2)),
-      minWarnContrast: Number(minWarnContrast.toFixed(2)),
-      minErrContrast: Number(minErrContrast.toFixed(2)),
-      minOverallContrast: Number(minOverallContrast.toFixed(2)),
-      rawMinPrimaryContrast: Number(rawMinPrimaryContrast.toFixed(2)),
-      veilApplied: veilAlpha > 0,
-      veilAlpha,
+      minPrimaryContrast: round(minPrimaryContrast),
+      minSecondaryContrast: round(minSecondaryContrast),
+      minMutedContrast: round(minMutedContrast),
+      minAccentButtonContrast: round(minAccentButtonContrast),
+      minWarnContrast: round(minWarnContrast),
+      minErrContrast: round(minErrContrast),
+      minOverallContrast: round(minOverallContrast),
+      rawMinPrimaryContrast: round(rawMinPrimaryContrast),
+      veilApplied: t.alpha > 0,
+      veilAlpha: t.alpha,
       passesAA: minOverallContrast >= 4.5,
     },
   };
@@ -637,9 +535,6 @@ export function resolvePresetTheme(presetId: string): ResolvedTheme {
     from: def.from,
     to: def.to,
     angleDeg: def.angleDeg,
-    polarity: def.polarity,
-    accentDecode: def.accentDecode,
-    accentPrefill: def.accentPrefill,
   });
 }
 
@@ -661,10 +556,19 @@ export function resolveAppTheme(themeSetting: AppSettings['theme']): ResolvedThe
   return resolvePresetTheme(themeSetting.preset);
 }
 
-export function applyThemeToDocument(theme: ResolvedTheme, doc: Document = document): void {
+export function applyThemeToDocument(
+  theme: ResolvedTheme,
+  doc: Document = document,
+  options: { reducedMotion?: boolean } = {},
+): void {
   const root = doc.documentElement;
   root.dataset.theme = theme.id;
   root.dataset.polarity = theme.polarity;
+  root.style.colorScheme = theme.polarity;
+  if (options.reducedMotion !== undefined) {
+    root.dataset.moto = options.reducedMotion ? 'reduced' : '';
+    root.dataset.reducedMotion = String(options.reducedMotion);
+  }
   for (const [key, value] of Object.entries(theme.cssVars)) {
     root.style.setProperty(key, value);
   }

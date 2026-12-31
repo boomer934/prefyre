@@ -1,22 +1,50 @@
 import { MOCK_SCENARIOS, type MockScenarioId } from '../api';
-import type { NavView, TerminalDataListener } from './appState.svelte';
+import type { DetailsDockTab, NavView, TerminalDataListener } from './appState.svelte';
+
+/** Nomi degli scenari usati dal prototipo, accettati in `?scenario=`. */
+const SCENARIO_ALIASES: Record<string, MockScenarioId> = {
+  decode: 'decode-basalt',
+  'starting-null': 'starting-indeterminate',
+  ready: 'ready-idle',
+  llama: 'decode-llamacpp',
+  llamacpp: 'decode-llamacpp',
+  fermion: 'fermion-ready',
+  external: 'external-null',
+  conflict: 'external-conflict',
+  nulli: 'null-data',
+  'null-gpu': 'null-data',
+  first: 'first-open',
+  sezione: 'section-error',
+};
+
+const THEME_ALIASES: Record<string, string> = {
+  scuro: 'banco-di-prova',
+  chiaro: 'carta-svizzera',
+};
 
 export function parseInitialParams(): {
   scenario: MockScenarioId;
   theme: string | null;
   view: NavView | null;
+  details: DetailsDockTab | null;
 } {
   if (typeof window === 'undefined') {
-    return { scenario: 'decode-basalt', theme: null, view: null };
+    return { scenario: 'decode-basalt', theme: null, view: null, details: null };
   }
   const qs = new URLSearchParams(window.location.search);
-  const sc = qs.get('scenario') as MockScenarioId | null;
+  const raw = qs.get('scenario');
+  const sc = raw !== null && Object.hasOwn(SCENARIO_ALIASES, raw) ? SCENARIO_ALIASES[raw] : raw;
   const validSc = MOCK_SCENARIOS.some((s) => s.id === sc) ? (sc as MockScenarioId) : 'decode-basalt';
-  const th = qs.get('theme');
+  const rawTheme = qs.get('theme');
+  const th =
+    rawTheme !== null && Object.hasOwn(THEME_ALIASES, rawTheme) ? THEME_ALIASES[rawTheme] : rawTheme;
   const vw = qs.get('view') as NavView | null;
   const validViews: NavView[] = ['monitor', 'library', 'harnesses', 'bench', 'chat', 'settings'];
   const validView = vw && validViews.includes(vw) ? vw : null;
-  return { scenario: validSc, theme: th, view: validView };
+  const det = qs.get('details') as DetailsDockTab | null;
+  const tabs: DetailsDockTab[] = ['requests', 'engine', 'build', 'settings', 'logs'];
+  const details = det && tabs.includes(det) ? det : null;
+  return { scenario: validSc, theme: th, view: validView, details };
 }
 
 export const DEFAULT_TERMINAL_PENDING_MAX_BYTES = 256 * 1024;
